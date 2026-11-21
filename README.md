@@ -6,7 +6,7 @@
 
 以整體野手陣容為單位，分析單人／雙人缺陣後的守位覆蓋、連鎖移防與預估進攻差距，並在一致條件下比較候選人的補強效益。
 
-目前為 **repo 初始化階段**：已建立 Python 套件、開發環境、CI 與專案文件。資料管線、求解器、Bayesian Marcel 與互動介面尚未實作；企畫書的既有試算尚未在本 repo 重現。
+目前為 **開發環境就緒階段**：已建立 Python 套件、鎖版的分析與介面依賴、測試框架、CI 與專案文件。資料管線、求解器、Bayesian Marcel 與互動介面尚未實作；企畫書的既有試算尚未在本 repo 重現。
 
 ## 開始開發
 
@@ -18,11 +18,20 @@ cd roster-ready
 uv sync --locked --dev
 uv run ruff check .
 uv run ruff format --check .
+uv run pytest                 # 含一次小型 PyMC 抽樣；略過慢測試：uv run pytest -m "not slow"
 uv run python -c "import roster_ready; from importlib.metadata import version; print(version('roster-ready'))"
 uv build
 ```
 
-Python 固定使用 3.12；`uv.lock` 納入版本控制。現階段只有開發工具依賴，PyMC、ArviZ、SciPy、Streamlit 與資料處理套件將隨對應模組實作加入並鎖版。
+Python 固定使用 3.12；`uv.lock` 納入版本控制，新增套件一律用 `uv add` 以更新鎖檔。
+
+| 用途 | 套件 |
+| --- | --- |
+| Bayesian Marcel 與診斷 | PyMC、ArviZ（PyTensor 需 C++ 編譯器；macOS 執行 `xcode-select --install`） |
+| 指派求解 | SciPy `linear_sum_assignment` |
+| 資料與版本化 | pandas、PyArrow（Parquet）、netCDF4（後驗 NetCDF） |
+| 互動介面 | Streamlit |
+| 開發 | Ruff、pytest、ipykernel（notebook 探索） |
 
 ## 目錄
 
@@ -32,6 +41,7 @@ config/             可重現的分析設定範本
 data/raw/           原始資料（內容不入 Git）
 data/processed/     處理後資料（內容不入 Git）
 artifacts/          模型、後驗樣本、快取（內容不入 Git）
+tests/              環境與後續單元測試
 docs/               架構、開發規劃、來源與企畫書
 .github/workflows/  自動檢查與套件建置
 ```

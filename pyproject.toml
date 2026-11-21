@@ -8,10 +8,23 @@ version = "0.1.0"
 description = "陣容有備 — lineup depth stress testing and reinforcement comparison"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "arviz>=1.3.0",
+    "netcdf4>=1.7.5.1.post1",
+    "numpy>=2.5.5",
+    "pandas>=3.1.1",
+    "pyarrow>=26.0.1",
+    "pymc>=6.4.0",
+    "scipy>=1.18.1",
+    "streamlit>=1.67.0",
+]
 
 [dependency-groups]
-dev = ["ruff>=0.14,<0.15"]
+dev = [
+    "ipykernel>=7.4.0",
+    "pytest>=9.2.0",
+    "ruff>=0.14,<0.15",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/roster_ready"]
@@ -22,3 +35,8 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = ["slow: runs MCMC or other long computations"]

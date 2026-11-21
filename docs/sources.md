@@ -9,7 +9,7 @@
 
 | 來源 | 用途 | 初始狀態 |
 | --- | --- | --- |
-| [Rebas Open Data](https://github.com/rebas-tw/rebas.tw-open-data) | 中職打席事件、球員與守備紀錄 | 尚未下載；企畫書記載 ODC-By 1.0，匯入時核對實際版本與條款 |
+| [Rebas Open Data](https://github.com/rebas-tw/rebas.tw-open-data) | 中職打席事件、球員與守備紀錄 | 尚未下載。2026-11-21 核對：LICENSE 為 ODC-By 1.0（公開使用須標示來源並註明授權）；最新 release `v0.1.1-2026` 含 2025、2026 例行賽 zip（各約 7 MB），2023、2024 在較早 release；JSON 巢狀六表（game、batterBox、pitcherBox、PA、event、runner），schema 見該 repo `schema/` |
 | [Retrosheet](https://www.retrosheet.org/eventfile.htm) | MLB 延伸驗證 | 首版延伸項目，尚未取得；使用時加入其指定聲明 |
 | 人工名單與候選人 CSV | 可用性、資格確認、情境設定 | 尚未建立；不宣稱為當日一軍登錄 |
 
