@@ -1,0 +1,9 @@
+#!/bin/sh
+# Block commits on main. main only changes through merged pull requests.
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null)
+if [ "$branch" = "main" ] && [ "${ALLOW_MAIN_COMMIT:-0}" != "1" ]; then
+  echo "pre-commit: 不可直接在 main 上 commit。請先建立 feature branch：" >&2
+  echo "  git switch -c <你的名字或 agent>/<主題>" >&2
+  exit 1
+fi
+exit 0

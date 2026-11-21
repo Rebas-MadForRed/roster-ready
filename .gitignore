@@ -33,3 +33,6 @@ dist/
 *.parquet
 *.nc
 *.log
+
+# Claude Code personal overrides (project settings in .claude/settings.json are shared)
+.claude/settings.local.json

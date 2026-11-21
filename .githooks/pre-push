@@ -1,0 +1,11 @@
+#!/bin/sh
+# Block pushes that update or delete main on the remote. main only changes through merged PRs.
+# stdin lines: <local ref> <local sha> <remote ref> <remote sha>
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "${ALLOW_MAIN_PUSH:-0}" != "1" ]; then
+    echo "pre-push: 不可直接 push 到 main（來源 $local_ref）。請 push feature branch 並開 PR。" >&2
+    status=1
+  fi
+done
+exit $status

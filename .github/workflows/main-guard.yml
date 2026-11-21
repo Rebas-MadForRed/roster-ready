@@ -1,0 +1,59 @@
+name: main guard
+
+# GitHub Free cannot protect branches on private repos, so detect instead of block:
+# any commit that lands on main without belonging to a merged pull request opens an issue.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Flag commits pushed to main outside a merged PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PUSHER: ${{ github.event.pusher.name }}
+          FORCED: ${{ github.event.forced }}
+          COMPARE: ${{ github.event.compare }}
+        run: |
+          set -eu
+          shas=$(jq -r '.commits[].id' "$GITHUB_EVENT_PATH")
+          offenders=""
+          for sha in $shas; do
+            merged=""
+            for attempt in 1 2 3; do
+              merged=$(gh api "repos/$REPO/commits/$sha/pulls" \
+                --jq '[.[] | select(.merged_at != null) | .number] | first // empty')
+              [ -n "$merged" ] && break
+              sleep 10
+            done
+            if [ -z "$merged" ]; then
+              offenders="$offenders $sha"
+            else
+              echo "$sha <- PR #$merged"
+            fi
+          done
+          if [ -z "$offenders" ] && [ "$FORCED" != "true" ]; then
+            echo "All commits came from merged pull requests."
+            exit 0
+          fi
+          {
+            echo "main 收到未經 PR 合併的變更，請確認是否需要回復。"
+            echo
+            echo "- 推送者：$PUSHER"
+            echo "- force push：$FORCED"
+            echo "- 比較：$COMPARE"
+            echo "- 未對應已合併 PR 的 commit："
+            for sha in $offenders; do echo "  - $sha"; done
+            echo
+            echo "若為緊急修復，請在此說明原因後關閉；否則請 revert 並改走 PR。"
+          } > body.md
+          gh issue create --repo "$REPO" --title "main guard: 偵測到直接推送到 main" --body-file body.md
+          exit 1
