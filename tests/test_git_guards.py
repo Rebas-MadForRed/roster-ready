@@ -79,6 +79,7 @@ class ClaudeGuardTests(unittest.TestCase):
         allowed = (
             "git commit -F - <<'EOF'\nfix: reject git push --all and git push --mirror\nEOF",
             "cat > notes.md <<EOF\ngit push origin main\nit's fine\nEOF",
+            'cat <<"EOF"\ngit push --force origin feature\nEOF',
             "git commit -F - <<-EOF\n\tgit push --force\n\tEOF",
             "cat <<A <<B\ngit push --all\nA\ngit push --mirror\nB",
         )
@@ -94,6 +95,24 @@ class ClaudeGuardTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.check_command(command, 2)
         self.check_command("cat <<EOF\nbody\nEOF\ngit commit -m x", 2, branch="main")
+
+    def test_literal_heredoc_markers_do_not_hide_commands(self):
+        for prefix in (
+            'echo "<<EOF"',
+            "echo '<<EOF'",
+            r"echo \<\<EOF",
+            "echo text # <<EOF",
+            'printf "%s\\n" "literal\n<<EOF\ntext"',
+        ):
+            with self.subTest(prefix=prefix):
+                self.check_command(f"{prefix}\ngit push --force origin feature", 2)
+                self.check_command(f"{prefix}\ngit commit -m test", 2, branch="main")
+                self.check_command(f"{prefix}\ngit push --force-with-lease origin feature", 0)
+
+    def test_literal_markers_and_real_heredocs_can_coexist(self):
+        command = "echo '<<FAKE'; cat <<'REAL'\ngit push --force origin feature\nREAL"
+        self.check_command(command, 0)
+        self.check_command(f"{command}\ngit push --force origin feature", 2)
 
     def test_existing_main_and_force_restrictions(self):
         self.check_command("git commit -m test", 2, branch="main")

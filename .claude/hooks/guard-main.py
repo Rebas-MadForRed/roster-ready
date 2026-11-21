@@ -49,6 +49,7 @@ def strip_heredocs(cmd: str) -> str:
     """Drop here-document bodies: they are data (commit messages, files), not commands."""
     kept: list[str] = []
     pending: list[tuple[bool, str]] = []
+    quote = ""
     for line in cmd.split("\n"):
         if pending:
             strip_tabs, delimiter = pending[0]
@@ -56,7 +57,29 @@ def strip_heredocs(cmd: str) -> str:
                 pending.pop(0)
             continue
         kept.append(line)
-        pending = [(dash == "-", word) for dash, _, word in HEREDOC.findall(line)]
+        # Only unquoted, unescaped redirection operators start here-documents.
+        # Keep quote state across lines so multiline strings remain ordinary data.
+        index = 0
+        while index < len(line):
+            char = line[index]
+            if char == "\\" and quote != "'":
+                index += 2
+                continue
+            if quote:
+                if char == quote:
+                    quote = ""
+            elif char in "'\"":
+                quote = char
+            elif char == "#" and (
+                index == 0 or line[index - 1].isspace() or line[index - 1] in ";&|()<>"
+            ):
+                break
+            elif match := HEREDOC.match(line, index):
+                dash, _, word = match.groups()
+                pending.append((dash == "-", word))
+                index = match.end()
+                continue
+            index += 1
     return "\n".join(kept)
 
 
