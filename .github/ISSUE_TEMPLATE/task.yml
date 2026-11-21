@@ -1,0 +1,51 @@
+name: 開發任務
+description: 一個可由一人或一個 agent 在一個 PR 內完成的任務
+title: "[任務] "
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: 模組
+      options:
+        - 資料匯入與檢核
+        - Bayesian Marcel
+        - 守位資格與指派求解
+        - 缺陣與補強比較
+        - Streamlit 介面與匯出
+        - 驗證與報告
+        - 文件、環境、其他
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目標
+      description: 要解決什麼、為什麼需要
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 完成條件
+      description: 可檢查的條件，例如測試、輸出檔、畫面行為
+    validations:
+      required: true
+  - type: textarea
+    id: interface
+    attributes:
+      label: 介面與相依
+      description: 輸入／輸出 schema、函式簽名、依賴哪些其他任務
+  - type: dropdown
+    id: assignee_kind
+    attributes:
+      label: 預計執行者
+      options:
+        - 人類
+        - Claude Code
+        - Codex
+        - 未定
+  - type: textarea
+    id: decisions
+    attributes:
+      label: 需人類決定的事項
+      description: 先驗、門檻、資格規則等判斷

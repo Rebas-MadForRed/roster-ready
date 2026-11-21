@@ -23,3 +23,5 @@ jobs:
       - name: Verify installed package
         run: uv run python -c "import roster_ready; from importlib.metadata import version; print(version('roster-ready'))"
       - run: uv build
+      - name: Test Git and main guards
+        run: uv run python -m unittest discover -s tests -p "test_git_guards.py" -v
