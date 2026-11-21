@@ -33,11 +33,27 @@ Python 固定使用 3.12；`uv.lock` 納入版本控制，新增套件一律用 
 | 互動介面 | Streamlit |
 | 開發 | Ruff、pytest、ipykernel（notebook 探索） |
 
+## 取得資料
+
+原始資料不入 Git。依 [`data/manifests/rebas-open-data.json`](data/manifests/rebas-open-data.json) 下載例行賽 zip 至 `data/raw/rebas/zips/`（需 [GitHub CLI](https://cli.github.com/)）：
+
+```bash
+mkdir -p data/raw/rebas/zips && cd data/raw/rebas/zips
+gh release download v0.1.1-2026 -R rebas-tw/rebas.tw-open-data -p 'CPBL-2025-OpenData.zip' -p 'CPBL-2026-OpenData.zip'
+gh release download v0.1.0-2024 -R rebas-tw/rebas.tw-open-data -p 'CPBL-2024-OpenData.zip'
+gh release download v0.1.0-2023.0 -R rebas-tw/rebas.tw-open-data -p 'CPBL-2023-G1-G150-OpenData.zip'
+gh release download v0.1.0-2023.1 -R rebas-tw/rebas.tw-open-data -p 'CPBL-2023-G151-G300-OpenData.zip'
+shasum -a 256 *.zip   # 與 manifest 的 sha256 比對
+```
+
+2023 壓縮檔內檔名為 Big5 編碼，解壓時需指定（Python `zipfile.ZipFile(..., metadata_encoding="cp950")`）。資料採 ODC-By 1.0，公開使用須標示 Rebas Open Data 來源與授權。
+
 ## 目錄
 
 ```text
 src/roster_ready/    Python 套件；後續放資料、模型、配置與情境模組
 config/             可重現的分析設定範本
+data/manifests/     資料來源清單與 checksum（入 Git）
 data/raw/           原始資料（內容不入 Git）
 data/processed/     處理後資料（內容不入 Git）
 artifacts/          模型、後驗樣本、快取（內容不入 Git）
