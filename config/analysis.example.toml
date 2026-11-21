@@ -1,0 +1,10 @@
+# 計畫設定範本，尚未接上執行程式；不含真實資料或模型成果。
+[analysis]
+comparison_games = 10
+interval_probability = 0.90
+random_seed = 2026
+
+[lineup]
+positions = ["C", "1B", "2B", "3B", "SS", "LF", "CF", "RF", "DH"]
+
+# 資料 cutoff、訓練／測試窗口與守位門檻須於檢核資料後明確指定。

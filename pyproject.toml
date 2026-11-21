@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "roster-ready"
+version = "0.1.0"
+description = "陣容有備 — lineup depth stress testing and reinforcement comparison"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = ["ruff>=0.14,<0.15"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roster_ready"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

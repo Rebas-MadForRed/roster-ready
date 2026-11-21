@@ -1,0 +1,35 @@
+# Python and local environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+.DS_Store
+.idea/
+.vscode/
+
+# Datasets, posterior samples, and generated exports
+/data/raw/*
+!/data/raw/.gitkeep
+/data/processed/*
+!/data/processed/.gitkeep
+/artifacts/*
+!/artifacts/.gitkeep
+/reports/generated/
+*.sqlite
+*.sqlite3
+*.db
+*.parquet
+*.nc
+*.log
