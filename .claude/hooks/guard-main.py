@@ -3,7 +3,7 @@
 
 Blocks (exit 2, reason on stderr) Bash commands that would:
 - commit while the working tree is on main,
-- push to main (explicit refspec, or a bare push from main),
+- push to main (explicit refspec, a bare push from main, or --all/--branches/--mirror),
 - force-push without --force-with-lease.
 """
 
@@ -76,6 +76,8 @@ def main() -> int:
             return block("目前在 main，不可 commit。請先 git switch -c <agent>/<主題>。")
         if sub == "push":
             rest = args[1:]
+            if any(a in ("--all", "--branches", "--mirror") for a in rest):
+                return block("--all / --branches / --mirror 會一併推送 main；請指定 branch。")
             if any(is_force(a) or a.startswith("+") for a in rest):
                 return block(
                     "禁止 --force / -f / +refspec；改寫自己 branch 用 --force-with-lease。"

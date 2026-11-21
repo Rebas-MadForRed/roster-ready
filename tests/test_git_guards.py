@@ -83,6 +83,11 @@ class ClaudeGuardTests(unittest.TestCase):
             'git push origin "HEAD:main"',
             "git push --force origin feature",
             "git push -f origin feature",
+            "git push --all origin",
+            "git push --branches origin",
+            "git push --mirror origin",
+            "git -C . push --mirror",
+            "git push origin --delete main",
         ):
             with self.subTest(command=command):
                 self.check_command(command, 2)
