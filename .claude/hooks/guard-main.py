@@ -42,6 +42,24 @@ def split_git_options(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:index], args[index:]
 
 
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
+
+
+def strip_heredocs(cmd: str) -> str:
+    """Drop here-document bodies: they are data (commit messages, files), not commands."""
+    kept: list[str] = []
+    pending: list[tuple[bool, str]] = []
+    for line in cmd.split("\n"):
+        if pending:
+            strip_tabs, delimiter = pending[0]
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                pending.pop(0)
+            continue
+        kept.append(line)
+        pending = [(dash == "-", word) for dash, _, word in HEREDOC.findall(line)]
+    return "\n".join(kept)
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -50,6 +68,7 @@ def main() -> int:
     cmd = (payload.get("tool_input") or {}).get("command") or ""
     if not re.search(r"\bgit\b", cmd):
         return 0
+    cmd = strip_heredocs(cmd)
     try:
         lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|\n")
         lexer.whitespace = " \t\r"

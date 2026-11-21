@@ -75,6 +75,26 @@ class ClaudeGuardTests(unittest.TestCase):
                     f"git status {separator} git -C . push --force origin feature", 2
                 )
 
+    def test_heredoc_bodies_are_data(self):
+        allowed = (
+            "git commit -F - <<'EOF'\nfix: reject git push --all and git push --mirror\nEOF",
+            "cat > notes.md <<EOF\ngit push origin main\nit's fine\nEOF",
+            "git commit -F - <<-EOF\n\tgit push --force\n\tEOF",
+            "cat <<A <<B\ngit push --all\nA\ngit push --mirror\nB",
+        )
+        for command in allowed:
+            with self.subTest(command=command):
+                self.check_command(command, 0)
+        blocked = (
+            "cat > f <<'EOF'\ntext\nEOF\ngit push --mirror origin",
+            "cat <<EOF && git push --force origin feature\nbody\nEOF",
+            'git commit -F - <<< "msg" && git push --all',
+        )
+        for command in blocked:
+            with self.subTest(command=command):
+                self.check_command(command, 2)
+        self.check_command("cat <<EOF\nbody\nEOF\ngit commit -m x", 2, branch="main")
+
     def test_existing_main_and_force_restrictions(self):
         self.check_command("git commit -m test", 2, branch="main")
         self.check_command("git push origin", 2, branch="main")
