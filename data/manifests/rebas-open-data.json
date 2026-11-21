@@ -1,0 +1,70 @@
+{
+  "source": "Rebas Open Data",
+  "repository": "https://github.com/rebas-tw/rebas.tw-open-data",
+  "license": "ODC-By-1.0",
+  "attribution_required": true,
+  "fetched_at": "2026-11-21",
+  "scope": "CPBL regular season only (Challenge/TaiwanSeries not fetched)",
+  "local_layout": {
+    "archives": "data/raw/rebas/zips/",
+    "extracted": "data/raw/rebas/extracted/<archive stem>/",
+    "note": "2023 archives use Big5 (cp950) filenames; extract with metadata_encoding='cp950'"
+  },
+  "assets": [
+    {
+      "file": "CPBL-2023-G1-G150-OpenData.zip",
+      "season": 2023,
+      "release_tag": "v0.1.0-2023.0",
+      "url": "https://github.com/rebas-tw/rebas.tw-open-data/releases/download/v0.1.0-2023.0/CPBL-2023-G1-G150-OpenData.zip",
+      "bytes": 3048594,
+      "sha256": "65f2f063010e6e0d8d2883af41a61eec30ba808f87cb07267bff40947eaf4b0d",
+      "github_digest_verified": false,
+      "game_files": 150,
+      "season_aggregate_file": "中職2023年-OpenData.json"
+    },
+    {
+      "file": "CPBL-2023-G151-G300-OpenData.zip",
+      "season": 2023,
+      "release_tag": "v0.1.0-2023.1",
+      "url": "https://github.com/rebas-tw/rebas.tw-open-data/releases/download/v0.1.0-2023.1/CPBL-2023-G151-G300-OpenData.zip",
+      "bytes": 2969038,
+      "sha256": "08c92c86717ddc801b434145bb29540426deff330b8209f0f41734d090937f2c",
+      "github_digest_verified": false,
+      "game_files": 150,
+      "season_aggregate_file": "中職2023年下半季-OpenData.json"
+    },
+    {
+      "file": "CPBL-2024-OpenData.zip",
+      "season": 2024,
+      "release_tag": "v0.1.0-2024",
+      "url": "https://github.com/rebas-tw/rebas.tw-open-data/releases/download/v0.1.0-2024/CPBL-2024-OpenData.zip",
+      "bytes": 7110760,
+      "sha256": "1711009c9d3bac68ca13b2b68f409587fdce2deea3c9fbb5ad68131fccb1d19f",
+      "github_digest_verified": true,
+      "game_files": 360,
+      "season_aggregate_file": "CPBL-2024-OpenData.json"
+    },
+    {
+      "file": "CPBL-2025-OpenData.zip",
+      "season": 2025,
+      "release_tag": "v0.1.1-2026",
+      "url": "https://github.com/rebas-tw/rebas.tw-open-data/releases/download/v0.1.1-2026/CPBL-2025-OpenData.zip",
+      "bytes": 7054265,
+      "sha256": "3b3289736082076ba825a2931cdd608ba0b9289308daf11a099969d8eb7718f2",
+      "github_digest_verified": true,
+      "game_files": 360,
+      "season_aggregate_file": "CPBL-2025-OpenData.json"
+    },
+    {
+      "file": "CPBL-2026-OpenData.zip",
+      "season": 2026,
+      "release_tag": "v0.1.1-2026",
+      "url": "https://github.com/rebas-tw/rebas.tw-open-data/releases/download/v0.1.1-2026/CPBL-2026-OpenData.zip",
+      "bytes": 7048765,
+      "sha256": "5bd4de811edf9623460faf3c605866ec9ff02b1fa6fe8c69a31228a8ad0736b6",
+      "github_digest_verified": true,
+      "game_files": 360,
+      "season_aggregate_file": "CPBL-2026-OpenData.json"
+    }
+  ]
+}
