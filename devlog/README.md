@@ -26,13 +26,13 @@
 - **依時間**：檔名以日期開頭，依檔名排序即為時間順序；最新幾篇就是目前進度。
 
   ```bash
-  ls devlog/ | sort | tail
+  ls devlog/20*.md | sort | tail
   ```
 
 - **依 roadmap 階段**：每篇開頭的「Roadmap 階段」欄位使用 [docs/roadmap.md](../docs/roadmap.md) 的階段名稱（`初始化`、`11/21–11/27`、`11/28–12/04`、`12/05–12/11`、`12/12`）。
 
   ```bash
-  grep -l "Roadmap 階段：11/28–12/04" devlog/*.md
+  grep -l "Roadmap 階段：11/28–12/04" devlog/20*.md
   ```
 
 - **依作者或主題**：檔名含作者與主題，例如 `ls devlog/*-codex-*`。
