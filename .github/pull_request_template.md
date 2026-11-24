@@ -6,6 +6,7 @@
 
 - [ ] `uv run ruff check .` 與 `uv run ruff format --check .`
 - [ ] `uv run pytest`
+- [ ] 已新增 devlog（`devlog/YYYY-MM-DD-<作者>-<主題>.md`）並更新 `devlog/README.md` 索引
 - [ ] 其他（資料檢核、手動操作介面、與窮舉解對照等）：
 
 ## 模型與資料假設
