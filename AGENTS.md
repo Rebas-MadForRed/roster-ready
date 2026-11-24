@@ -45,5 +45,5 @@ uv run pytest                   # 略過慢測試：uv run pytest -m "not slow"
 ## PR
 
 - 依 `.github/pull_request_template.md` 填寫：做了什麼、怎麼驗證、模型或資料假設、未完成事項。
-- 每個 PR 附一篇 devlog：`devlog/YYYY-MM-DD-<作者>-<主題>.md`，從 `devlog/TEMPLATE.md` 複製，並在 `devlog/README.md` 的階段索引補一行。格式與規則見 [devlog/README.md](devlog/README.md)。開始新任務前先讀最近幾篇 devlog 了解進度。
+- 每個 PR 至少新增一篇獨立 devlog：`devlog/YYYY-MM-DD-<作者>-<主題>.md`，從 `devlog/TEMPLATE.md` 複製；不要修改共用索引或他人的 devlog。格式、規則與查找方式見 [devlog/README.md](devlog/README.md)。開始新任務前先讀最近幾篇 devlog 了解進度。
 - 由另一位成員或另一個 agent 交叉 review；合併由人類執行（squash merge）。
