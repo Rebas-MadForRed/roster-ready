@@ -156,17 +156,23 @@ A 線產出。路徑：`artifacts/defense/{defense_version}.parquet`。依 2026-
 - 沒有守備紀錄的球員×守位不出現在本表；B 線視為同守位平均（`score = 0`）並標示「無守備紀錄」。
 - 第一層衡量經驗與信任，不是守備品質；欄位名稱與畫面文字都不得寫成「守備能力」。
 
-### 3.8 `position_weights`：守位守備權重
+### 3.8 `coach_settings`：教練設定
 
-B 線維護的設定檔，團隊確認。路徑：`config/position_weights.toml`
+不同教練對各守位的守備要求不同，因此守備權重與門檻是**教練的輸入**，不是模型的輸出，也沒有唯一正確值。B 線維護格式與範例設定，使用者在介面上調整。路徑：`config/coach_settings/{setting_id}.toml`
 
 | 欄位 | 說明 |
 | --- | --- |
-| `preset` | 預設組合名稱，例如 `offense_only`、`balanced`、`defense_first` |
-| `C`…`RF` | 各守位的守備權重 `w_p`；`DH` 固定為 0 |
-| `note` | 設定理由 |
+| `setting_id` | 設定名稱，例如 `example_offense`、`example_balanced`、`example_defense` |
+| `is_example` | 是否為團隊提供的範例設定；範例在畫面上標示「範例」，不稱為建議值 |
+| `level.{C…RF}` | 各守位的守備重視等級：`offense`（重打擊）、`balanced`（平衡）、`defense`（重守備） |
+| `min_trust.{C…RF}` | 選填。該守位的守位信任度最低門檻；未達門檻的球員不得排在該守位 |
+| `note` | 設定者與理由 |
 
-`offense_only` 的所有權重為 0，結果須與純打擊配置一致。介面可在預設組合之外讓使用者調整個別守位。
+規則：
+
+- 等級依 D8 的換算表轉成守備權重 `w_p`；`DH` 固定為 0。所有守位都選 `offense` 時權重全為 0，結果須與純打擊配置一致。
+- `min_trust` 是硬限制，與紀錄上的守位資格分開保存與顯示（「教練門檻」vs「紀錄資格」）。門檻造成無法排滿時，回報無解與受影響的守位，不自動放寬。
+- 介面可從範例設定開始，再逐守位調整；匯出結果時一併記錄所用的設定。
 
 ## 4. 檔案位置總覽
 
@@ -178,7 +184,7 @@ B 線維護的設定檔，團隊確認。路徑：`config/position_weights.toml`
 | `artifacts/projections/{model_version}.meta.json` | 3.4 | 否 |
 | `artifacts/posteriors/{model_version}.nc` | Bayesian 完整後驗（A 線內部） | 否 |
 | `artifacts/defense/{defense_version}.parquet` | 3.7 | 否 |
-| `config/position_weights.toml` | 3.8 | 是 |
+| `config/coach_settings/*.toml` | 3.8 | 是（範例設定） |
 | `data/manual/*.csv` | 3.5、3.6 人工輸入 | 是（檔案小、需要追蹤修改；資料依 ODC-By 標示來源） |
 
 `data/manual/` 目前不在 `.gitignore` 的排除範圍內，可直接提交。
@@ -217,6 +223,7 @@ A 線完成前，B 線使用 `data/processed/fake/` 下符合本格式的假資�
 | D5 | 指定打擊資格怎麼定？ | 所有野手皆可擔任 DH | Yoyo（yush 提供意見） |
 | D6 | 預設名單怎麼產生？ | 該隊截至 `as_of_date` 當季有出賽的野手，再由 yush 人工確認 | craby、yush |
 | D7 | 姓名對應不到或同名時怎麼處理？ | 依「球隊＋球季」縮小範圍；仍無法唯一對應的列入清單由 yush 人工確認 | craby |
-| D8 | 守位權重預設值？ | 三組預設：`offense_only`（全 0）、`balanced`（C、SS 高，2B、CF 中，其餘低）、`defense_first`（C、SS 更高）；具體數值在第一層守備分數產出後依分數尺度校準 | Yoyo、yush |
+| D8 | 守備重視等級怎麼換算成權重？範例設定長什麼樣子？ | 三個等級對應三個權重值（`offense` 為 0），數值在第一層守備分數產出後依分數尺度校準；提供重打擊、平衡、重守備三組範例設定，標示為範例而非建議 | Yoyo、yush |
 | D9 | 守備分數的單位？ | 第一層先用標準化分數（同守位平均為 0、標準差為 1），權重再換算成得分；第二層才以 RE24 換算成每打席得分 | craby、Yoyo |
 | D10 | 第一層守位信任度怎麼算？ | 依該守位守備打席數，以「同守位平均」為先驗做收縮（例如加 k 個平均打席），k 由 craby 提出、團隊確認 | craby（yush 提供意見） |
+| D11 | `min_trust` 門檻用什麼尺度讓教練理解？ | 以「該守位先發場次」呈現（例如至少 20 場），內部換算成信任度；範例設定預設不設門檻 | Yoyo、yush |
