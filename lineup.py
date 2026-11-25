@@ -34,7 +34,7 @@ def rate(history, exposure, prior, as_of):
     return numerator / denominator
 
 
-def rank_lineups(snapshot, top=3):
+def rank_lineups(snapshot, top=3, *, batting_rates=None):
     start = date.fromisoformat(snapshot["as_of"])
     end = date.fromisoformat(snapshot["end"])
     if top < 1 or end < start:
@@ -58,7 +58,8 @@ def rank_lineups(snapshot, top=3):
     for i, p in enumerate(players):
         if p["id"] in snapshot["unavailable"]:
             continue
-        bat = rate(p["batting"], "pa", pa_prior, start)
+        bat = (rate(p["batting"], "pa", pa_prior, start) if batting_rates is None
+               else number(batting_rates[p["id"]]))
         for pos in set(p["eligible"]) & set(slots):
             glove = 0.0
             if pos != "DH":

@@ -21,3 +21,19 @@ Defense uses only eligible positions with observed innings. The transfer experim
     python transfer.py ss_to_3b.csv --first-test-year 2024
 
 The fit estimates a ridge-shrunk correction to the baseline. Held-out error is innings-weighted RMSE in runs per 1,000 innings. Keep the correction experimental pending a multi-season MLB backtest, including checks for players with few prior target innings. Restrict interpretation to players who actually received opportunities at the destination.
+
+## 2026-11-25 — Bayesian Marcel and offline lineup comparison
+
+Open lineup_dashboard.html directly in a browser. To generate another reproducible synthetic league, run `uv run python build_dashboard.py --seed 43 --output alternate.html` from the project checkout. The generator uses NumPy and SciPy. Run the focused checks with `python -m unittest test_model test_marcel`.
+
+We used the proposal's multinomial extension of [Bayesian Marcel](https://www.pymc-labs.com/blog-posts/bayesian-marcel). Each player-season has six event probabilities under a common Dirichlet distribution. Log concentrations have normal priors centered on the synthetic league. A Dirichlet(5,4,3) prior gives more initial weight to the newest year. Subsequent-season event counts for 36 training hitters update those weights. Forecast-player histories also inform league parameters, and forecast-year outcomes are excluded. Zero PA gives a prior-only season. A NumPy/SciPy sampler implements Gibbs event allocation and Metropolis updates for the weights and population concentrations. Four independently seeded chains retain 600 draws each after 500 warmup iterations. Formal convergence and real-league calibration remain outstanding.
+
+The dashboard ranks lineups using posterior mean batting runs and the existing defensive estimate. It compares each fixed lineup against the same replacement lineup on paired draws. Intervals describe uncertainty in expected batting contribution, conditional on fixed fielding, linear event values and playing time. The synthetic schedule includes off days. A longer window scales the same assignments. The Turner replay and original fixture retain their original baseline model.
+
+### Defensive research and intended validation
+
+For MLB, use position-specific Fielding Run Value as the defensive outcome, with range, throwing and double-play components where applicable. Catchers have additional components. Use the underlying opportunities or innings as exposure. Adding OAA to total FRV would duplicate its range component. The historical Turner fixture uses DRS. [MLB definition](https://www.mlb.com/glossary/statcast/fielding-run-value) · [Savant leaderboard](https://baseballsavant.mlb.com/leaderboard/fielding-run-value)
+
+For sparse samples, partially pool a player's rate toward the league and position distribution. Show opportunities, uncertainty and the observed position history. A player with no target-position history receives a prior-only estimate and requires independent evidence of eligibility. Fit the shrinkage on earlier seasons, then compare held-out errors and 90% interval coverage by exposure. Assess prior-only and cross-position candidates separately. [Bayesball fielding research](https://arxiv.org/abs/0802.4317)
+
+For CPBL, first audit batted-ball zone, trajectory and defender attribution on both hits and outs. If a responsible defender cannot be identified reliably, show positional experience or group-level expected outs. A CPBL individual fielding model requires local calibration. [Rebas plate appearance schema](https://github.com/rebas-tw/rebas.tw-open-data/blob/main/schema/PA.md)
