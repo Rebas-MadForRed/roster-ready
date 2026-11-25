@@ -134,6 +134,40 @@ A 線可先從比賽紀錄產生預設名單（該隊截至 `as_of_date` 有出�
 
 畫面上凡是 `assumed` 的資格或能力，都要明確標示為假設。
 
+### 3.7 `defense_scores`：守備分數
+
+A 線產出。路徑：`artifacts/defense/{defense_version}.parquet`。依 2026-11-24 Office Hour 回饋新增，定義見 [architecture.md](architecture.md)「守備分數」。
+
+一列代表「一個版本 × 一位球員 × 一個守位」。
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `defense_version` | string | `{tier}-{target_season}-{label}`，例如 `trust-2026-v1` |
+| `player_id` | string | |
+| `position` | string | 守位代碼，不含 `DH` |
+| `tier` | string | `trust`（第一層守位信任度）或 `conversion`（第二層轉換率，延伸） |
+| `score` | float | 守備分數，單位見待決定 D9 |
+| `sample_pa` | int | 計算用的守備打席數，供介面判斷是否標示低樣本 |
+| `shrunk` | bool | 是否因樣本少而向同守位平均收縮 |
+
+規則：
+
+- 只用 `train_cutoff_date` 之前的守備資料；回測版本與展示版本分開產出。
+- 沒有守備紀錄的球員×守位不出現在本表；B 線視為同守位平均（`score = 0`）並標示「無守備紀錄」。
+- 第一層衡量經驗與信任，不是守備品質；欄位名稱與畫面文字都不得寫成「守備能力」。
+
+### 3.8 `position_weights`：守位守備權重
+
+B 線維護的設定檔，團隊確認。路徑：`config/position_weights.toml`
+
+| 欄位 | 說明 |
+| --- | --- |
+| `preset` | 預設組合名稱，例如 `offense_only`、`balanced`、`defense_first` |
+| `C`…`RF` | 各守位的守備權重 `w_p`；`DH` 固定為 0 |
+| `note` | 設定理由 |
+
+`offense_only` 的所有權重為 0，結果須與純打擊配置一致。介面可在預設組合之外讓使用者調整個別守位。
+
 ## 4. 檔案位置總覽
 
 | 路徑 | 內容 | 進 Git |
@@ -143,6 +177,8 @@ A 線可先從比賽紀錄產生預設名單（該隊截至 `as_of_date` 有出�
 | `artifacts/projections/{model_version}.parquet` | 3.3 | 否 |
 | `artifacts/projections/{model_version}.meta.json` | 3.4 | 否 |
 | `artifacts/posteriors/{model_version}.nc` | Bayesian 完整後驗（A 線內部） | 否 |
+| `artifacts/defense/{defense_version}.parquet` | 3.7 | 否 |
+| `config/position_weights.toml` | 3.8 | 是 |
 | `data/manual/*.csv` | 3.5、3.6 人工輸入 | 是（檔案小、需要追蹤修改；資料依 ODC-By 標示來源） |
 
 `data/manual/` 目前不在 `.gitignore` 的排除範圍內，可直接提交。
@@ -159,7 +195,7 @@ A 線產出後、B 線讀取前，都執行同一組檢查（實作放在 `src/r
 
 ## 6. 給 B 線的假資料
 
-A 線完成前，B 線使用 `data/processed/fake/` 下符合本格式的假資料：1 支球隊、15 名野手、3 名候選人，`projections` 含 100 個 draw。產生假資料的程式與本文件一起在 #3 完成。
+A 線完成前，B 線使用 `data/processed/fake/` 下符合本格式的假資料：1 支球隊、15 名野手、3 名候選人，`projections` 含 100 個 draw，`defense_scores` 含第一層守位信任度。產生假資料的程式與本文件一起在 #3 完成。
 
 ## 7. 資料檢視時發現的事項
 
@@ -181,3 +217,6 @@ A 線完成前，B 線使用 `data/processed/fake/` 下符合本格式的假資�
 | D5 | 指定打擊資格怎麼定？ | 所有野手皆可擔任 DH | Yoyo（yush 提供意見） |
 | D6 | 預設名單怎麼產生？ | 該隊截至 `as_of_date` 當季有出賽的野手，再由 yush 人工確認 | craby、yush |
 | D7 | 姓名對應不到或同名時怎麼處理？ | 依「球隊＋球季」縮小範圍；仍無法唯一對應的列入清單由 yush 人工確認 | craby |
+| D8 | 守位權重預設值？ | 三組預設：`offense_only`（全 0）、`balanced`（C、SS 高，2B、CF 中，其餘低）、`defense_first`（C、SS 更高）；具體數值在第一層守備分數產出後依分數尺度校準 | Yoyo、yush |
+| D9 | 守備分數的單位？ | 第一層先用標準化分數（同守位平均為 0、標準差為 1），權重再換算成得分；第二層才以 RE24 換算成每打席得分 | craby、Yoyo |
+| D10 | 第一層守位信任度怎麼算？ | 依該守位守備打席數，以「同守位平均」為先驗做收縮（例如加 k 個平均打席），k 由 craby 提出、團隊確認 | craby（yush 提供意見） |
