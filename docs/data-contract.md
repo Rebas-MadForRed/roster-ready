@@ -7,7 +7,7 @@
 A 線（資料與模型）產出、B 線（求解與產品）讀取的資料，一律依本文件的欄位、單位與檔案位置。兩邊依此各自開發：B 線在 A 線完成前先用符合本格式的假資料，A 線產出真資料後直接替換，不需改程式。
 
 ```text
-Rebas JSON ──A 線──▶ players / fielding / projections / model_versions ──B 線──▶ 資格矩陣 → 指派求解 → 缺陣與補強比較 → Streamlit
+Rebas JSON ──A 線──▶ players / fielding / projections / model_versions / defense_scores ──B 線──▶ 資格矩陣 → 指派求解 → 缺陣與補強比較 → Streamlit
 人工輸入（yush 確認）──▶ roster / candidates ─────────────────────────────┘
 ```
 
@@ -26,6 +26,7 @@ Rebas JSON ──A 線──▶ players / fielding / projections / model_version
 | 模型版本 `model_version` | `{method}-{target_season}-{label}`，例如 `marcel-2026-v1`、`bayes-2026-v1`。 |
 | 檔案格式 | 表格用 Parquet；人工輸入用 UTF-8 CSV；Bayesian 完整後驗用 NetCDF（僅 A 線內部使用）。 |
 | 不可變 | 同一個 `model_version` 的檔案產出後不再修改；要改就發新版本。 |
+| 截止日 | `train_cutoff_date` 與 `cutoff_date` 一律表示「只用此日之前的比賽，不含當日」。季中回測的截止日即缺陣日。 |
 
 ## 3. 交接表
 
@@ -43,12 +44,15 @@ A 線產出。路徑：`data/processed/players.parquet`
 
 ### 3.2 `fielding`：各守位守備經驗
 
-A 線產出。路徑：`data/processed/fielding.parquet`。B 線據此產生守位資格矩陣（#9）。
+A 線產出。路徑：`data/processed/fielding/{cutoff_date}.parquet`。B 線據此產生守位資格矩陣（#9）與教練門檻（3.8）。
+
+依截止日產出，只計 `cutoff_date` 之前的比賽：展示版本用最新資料日；季中回測用缺陣日，才不會用到缺陣後的守備紀錄。
 
 一列代表「一位球員 × 一個守位 × 一季」。
 
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
+| `cutoff_date` | string | 截止日，與路徑相同 |
 | `player_id` | string | |
 | `team_id` | string | 該季所屬球隊；同季效力兩隊時各一列 |
 | `season` | int | 2025、2026（2023、2024 無守備陣容欄位） |
@@ -150,10 +154,22 @@ A 線產出。路徑：`artifacts/defense/{defense_version}.parquet`。依 2026-
 | `sample_pa` | int | 計算用的守備打席數，供介面判斷是否標示低樣本 |
 | `shrunk` | bool | 是否因樣本少而向同守位平均收縮 |
 
+每個版本另有 `artifacts/defense/{defense_version}.meta.json`：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `defense_version`、`tier` | |
+| `cutoff_date` | 只用此日之前的守備資料 |
+| `model_version` | 搭配使用的進攻版本；其 `train_cutoff_date` 須等於本版的 `cutoff_date` |
+| `fielding_source` | 使用的 `fielding` 檔案路徑與 sha256 |
+| `method` | D10 定案的計算方式與參數（例如收縮的 k） |
+| `standardization` | 各守位標準化用的平均、標準差、母群人數，以及截斷範圍 |
+| `git_commit`、`created_at` | |
+
 規則：
 
-- 只用 `train_cutoff_date` 之前的守備資料；回測版本與展示版本分開產出。
-- 沒有守備紀錄的球員×守位不出現在本表；B 線視為同守位平均（`score = 0`）並標示「無守備紀錄」。
+- 只用 `cutoff_date` 之前的守備資料；回測版本與展示版本分開產出。
+- 沒有守備紀錄的球員×守位不出現在本表；B 線視為同守位平均（`score = 0`）並標示「無守備紀錄」。這是平均代理的假設，不授予守位資格。
 - 第一層衡量經驗與信任，不是守備品質；欄位名稱與畫面文字都不得寫成「守備能力」。
 
 ### 3.8 `coach_settings`：教練設定
@@ -170,13 +186,13 @@ A 線產出。路徑：`artifacts/defense/{defense_version}.parquet`。依 2026-
 
 規則：
 
-- 等級依 D8 的換算表轉成守備權重 `w_p`；`DH` 固定為 0。所有守位都選 `offense` 時權重全為 0，結果須與純打擊配置一致。
-- `min_starts` 是硬限制，與紀錄上的守位資格分開保存與顯示（「教練門檻」vs「紀錄資格」）。門檻造成無法排滿時，回報無解與受影響的守位，不自動放寬。
+- 等級依 D8 的換算表轉成守備權重 `w_p`；`DH` 固定為 0。所有守位都選 `offense` 時權重全為 0，在相同名單、資格、門檻與固定先發下，最佳值與配置須與純打擊一致（同分規則見 architecture.md「目標函數」）。
+- `min_starts` 是硬限制，與紀錄上的守位資格分開保存與顯示（「教練門檻」vs「紀錄資格」）。門檻造成無法排滿時，回報無解與受影響的守位（包含數個守位共用可行人選不足的情況，見 architecture.md「求解規格」），不自動放寬。
 - 介面可從範例設定開始，再逐守位調整；匯出結果時一併記錄所用的設定。
 
 #### 建議值（D8、D11；第一層守備信任分數 #21 產出後校準）
 
-**單位**：進攻換算成每場得分＝`value_per_pa` × 每個棒次每場平均打席數（由訓練期資料計算，約 4.2）。守備信任度依 D9 在同守位內標準化，並截斷在 ±2。權重 `w` 表示「守備信任度每高 1 個標準差，等於每場多幾分」，即「為了守備更穩，願意每場少打多少分」。
+**單位**：進攻換算成每場得分＝`value_per_pa` × `a`，`a` 是每個棒次每場平均打席數，由訓練期資料計算（以下用 4.2 只是示例）。守備信任度依 D9 在同守位內標準化，並截斷在 ±2；±2 是截斷前標準化分數的尺度，截斷後標準差不一定仍為 1。權重 `w` 表示「為了守備信任度高 1 個標準差，教練願意每場少打多少分」。這是偏好，不是預估少失幾分。
 
 | 等級 | `w`（每場得分／每 1 標準差） |
 | --- | --- |
@@ -184,7 +200,14 @@ A 線產出。路徑：`artifacts/defense/{defense_version}.parquet`。依 2026-
 | `balanced`（平衡） | 0.03 |
 | `defense`（重守備） | 0.06 |
 
-數值依據僅為量級：MLB 公開守備數據中，主力游擊手之間的守備價值差距約每季 ±5–8 分（約每場 0.05 分）。信任度衡量的是經驗而非守備品質，故重守備取接近此量級，平衡取一半。這是假設，不是中職實證；簡報中須如此說明。
+**換算**（`a` = 4.2、一季 120 場）：
+
+| 等級 | 每場／1 標準差 | 每打席／1 標準差 | 信任度相差 2 標準差，一季合計 | 截斷兩端相差 4 標準差，一季合計 |
+| --- | --- | --- | --- | --- |
+| `balanced` | 0.03 | 約 0.0071 | 7.2 分 | 14.4 分 |
+| `defense` | 0.06 | 約 0.0143 | 14.4 分 | 28.8 分 |
+
+這些數字是偏好假設，沒有中職或 MLB 實證依據；簡報中須如此說明。重守備在信任度兩端的球員之間，願意交換一季約 29 分進攻，量級可能偏大，D8 定案時請確認可接受的進攻犧牲量。
 
 **範例設定**：
 
@@ -199,20 +222,26 @@ A 線產出。路徑：`artifacts/defense/{defense_version}.parquet`。依 2026-
 | 1B、LF | offense | offense | offense |
 | `min_starts` | 不設 | 不設 | C 至少 10 |
 
-**門檻尺度**：`min_starts` 直接使用 `fielding.starts`（訓練截止日前、2025 起的先發場次；回測只算缺陣日前），不換算成信任度。介面選項：不設（預設）、至少 10 場、至少 30 場（中職一季 120 場），另可自行輸入。
+**門檻尺度**：`min_starts` 直接使用 `fielding.starts`，把 2025 起各季、各隊在該守位的先發場次加總，只算截止日之前（回測為缺陣日之前），不換算成信任度。累計窗口（2025 起全部或只算近一季）待 D11 定案；累計數不能當作單季比例解讀。介面選項：不設（預設）、至少 10 場、至少 30 場（中職一季 120 場），另可自行輸入。
 
-**校準**：#21 產出後，以 #12 的真實案例跑三組範例設定。若 `example_defense` 在任何案例都未改變 C 或 SS 的人選，代表權重太小；若 `example_balanced` 把明顯打不動的球員排進先發，代表權重太大。兩項都通過即定案。範例演示（#14）須先確認 `example_defense` 的捕手門檻在 Demo 案例中是排得出陣容，或刻意示範無解。
+**校準**（結果交 Yoyo、yush 確認，不自動定案）：#21 產出後，在固定名單、資格與後驗平均下逐案記錄：
+
+1. **權重效果**：門檻全部不設，只改權重等級。C、SS 人選是否改變；沒改變時記錄原因（只有一名可行者、固定先發、打擊與信任排序一致，或權重不夠大）。沒有翻轉本身不代表權重太小。
+2. **交換量**：每次換人犧牲的進攻（每場得分，附可信區間）與換來的信任度差（標準差）。
+3. **門檻效果**：權重不變，只加上 `example_defense` 的捕手門檻，看可行集合與人選如何改變。
+
+校準用的案例與回測（#24）的案例盡量分開，例如用 2025 案例校準、2026 案例回測；無法分開時，回測結果標為「開發性案例演示」。範例演示（#14）須先確認 `example_defense` 的捕手門檻在 Demo 案例中是排得出陣容，或刻意示範無解。
 
 ## 4. 檔案位置總覽
 
 | 路徑 | 內容 | 進 Git |
 | --- | --- | --- |
 | `data/processed/players.parquet` | 3.1 | 否 |
-| `data/processed/fielding.parquet` | 3.2 | 否 |
+| `data/processed/fielding/{cutoff_date}.parquet` | 3.2 | 否 |
 | `artifacts/projections/{model_version}.parquet` | 3.3 | 否 |
 | `artifacts/projections/{model_version}.meta.json` | 3.4 | 否 |
 | `artifacts/posteriors/{model_version}.nc` | Bayesian 完整後驗（A 線內部） | 否 |
-| `artifacts/defense/{defense_version}.parquet` | 3.7 | 否 |
+| `artifacts/defense/{defense_version}.parquet`、`.meta.json` | 3.7 | 否 |
 | `config/coach_settings/*.toml` | 3.8 | 是（範例設定） |
 | `data/manual/*.csv` | 3.5、3.6 人工輸入 | 是（檔案小、需要追蹤修改；資料依 ODC-By 標示來源） |
 
@@ -226,7 +255,9 @@ A 線產出後、B 線讀取前，都執行同一組檢查（實作放在 `src/r
 2. `position` 都在守位代碼清單內。
 3. 每位球員在同一個 `model_version` 下恰有 `n_draws` 列，`draw` 為 `0` 到 `n_draws - 1`。
 4. `value_per_pa` 沒有空值或無限值。
-5. 回測用的模型版本：`train_cutoff_date` 早於 `target_season` 開季。
+5. 開季前預測版本：`train_cutoff_date` 早於 `target_season` 開季。
+6. 季中案例版本（回測、缺陣日）：`train_cutoff_date` 不晚於案例日期。
+7. 一起使用的 `projections`、`fielding`、`defense_scores`：`train_cutoff_date`、`cutoff_date` 相同，且 `defense_scores` meta 的 `model_version` 與 `fielding_source` 對得上。
 
 ## 6. 給 B 線的假資料
 
@@ -252,7 +283,9 @@ A 線完成前，B 線使用 `data/processed/fake/` 下符合本格式的假資�
 | D5 | 指定打擊資格怎麼定？ | 所有野手皆可擔任 DH | Yoyo（yush 提供意見） |
 | D6 | 預設名單怎麼產生？ | 該隊截至 `as_of_date` 當季有出賽的野手，再由 yush 人工確認 | craby、yush |
 | D7 | 姓名對應不到或同名時怎麼處理？ | 依「球隊＋球季」縮小範圍；仍無法唯一對應的列入清單由 yush 人工確認 | craby |
-| D8 | 守備重視等級怎麼換算成權重？範例設定長什麼樣子？ | 見 3.8「建議值」：重打擊 0、平衡 0.03、重守備 0.06（每場得分／每 1 標準差），三組範例設定；#21 產出後依真實案例校準 | Yoyo、yush |
-| D9 | 守備分數的單位？ | 第一層先用標準化分數（同守位平均為 0、標準差為 1），權重再換算成得分；第二層才以 RE24 換算成每打席得分 | craby、Yoyo |
-| D10 | 第一層守位信任度怎麼算？ | 依該守位守備打席數，以「同守位平均」為先驗做收縮（例如加 k 個平均打席），k 由 craby 提出、團隊確認 | craby（yush 提供意見） |
-| D11 | 教練門檻用什麼尺度？ | 見 3.8「建議值」：直接用該守位先發場次 `min_starts`（不設／10／30／自訂）；只有 `example_defense` 設 C 至少 10 場 | Yoyo、yush |
+| D8 | 守備重視等級怎麼換算成權重？範例設定長什麼樣子？ | 見 3.8「建議值」：重打擊 0、平衡 0.03、重守備 0.06（每場得分／每 1 標準差），三組範例設定；先確認可接受的進攻犧牲量，#21 產出後依校準步驟檢查 | Yoyo、yush |
+| D9 | 守備分數的單位？ | 第一層先用標準化分數（同守位平均為 0、標準差為 1），權重再換算成得分；第二層才以 RE24 換算成每打席得分，屆時另訂與第一層權重的換算 | craby、Yoyo |
+| D10 | 第一層守位信任度怎麼算？ | 待選：(a) 該守位守備打席數取對數後標準化；(b) 該守位守備打席占本人總守備打席的比例，加 k 個打席向同守位平均比例收縮後標準化；(c) 該守位先發場次取對數後標準化（與 `min_starts` 同源）。順序：原始量 → 收縮（如有）→ 在同守位、截止日前有紀錄的球員中標準化 → 截斷 ±2；同守位標準差為 0 時全設 0。craby 提出、團隊確認 | craby（yush 提供意見） |
+| D11 | 教練門檻用什麼尺度？ | 見 3.8「建議值」：直接用該守位先發場次 `min_starts`（不設／10／30／自訂）；只有 `example_defense` 設 C 至少 10 場。另需決定累計窗口（2025 起全部或近一季），以及人工覆寫資格的球員是否仍受門檻限制 | Yoyo、yush |
+| D12 | 回測怎麼評估？ | 校準與回測案例盡量分開（例如 2025 校準、2026 回測），無法分開時標為開發性案例演示；評估期間為缺陣後 N 場或 M 打席，N、M 待定 | Yoyo、yush |
+| D13 | 同分時「移防較少」以什麼為基準？ | 名單 `fixed_position`，沒有時用截止日前該球員先發最多的守位 | Yoyo |
