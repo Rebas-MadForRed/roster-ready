@@ -1,0 +1,76 @@
+{
+  "baseline": {
+    "LF": "691176",
+    "CF": "663757",
+    "RF": "592450",
+    "DH": "519317"
+  },
+  "unavailable": [],
+  "fixed_elsewhere": [
+    "669224",
+    "502671",
+    "665862",
+    "518934",
+    "683011"
+  ],
+  "pa_per_start": 4,
+  "innings_per_start": 9,
+  "assumptions": [
+    "Hypothetical Bellinger absence; not an observed July 2025 injury.",
+    "Five unmodeled starting positions are fixed and occupants excluded.",
+    "Coach permits Stanton to play LF/RF in this scenario; historical experience alone cannot establish readiness.",
+    "Four PA and nine defensive innings per start are planning assumptions.",
+    "Roster is frozen July 1; future real transactions are not anticipated.",
+    "6 starts/7 calendar days for Judge, Dominguez, Grisham; 4 for Stanton: illustrative coach limits, not fitted fatigue effects.",
+    "July 15 return is a what-if assumption, not a medical forecast."
+  ],
+  "name": "Return-date sensitivity: Bellinger available July 15",
+  "game_limit": 25,
+  "max_starts": {
+    "592450": {
+      "days": 7,
+      "starts": 6
+    },
+    "691176": {
+      "days": 7,
+      "starts": 6
+    },
+    "663757": {
+      "days": 7,
+      "starts": 6
+    },
+    "519317": {
+      "days": 7,
+      "starts": 4
+    }
+  },
+  "prior_starts": {
+    "519317": [
+      "2025-06-25",
+      "2025-06-27",
+      "2025-06-28",
+      "2025-06-30"
+    ],
+    "663757": [
+      "2025-06-25",
+      "2025-06-27",
+      "2025-06-29",
+      "2025-06-30"
+    ],
+    "592450": [
+      "2025-06-25",
+      "2025-06-27",
+      "2025-06-28",
+      "2025-06-29",
+      "2025-06-30"
+    ],
+    "691176": [
+      "2025-06-25",
+      "2025-06-28",
+      "2025-06-29"
+    ]
+  },
+  "available_from": {
+    "641355": "2025-07-15"
+  }
+}

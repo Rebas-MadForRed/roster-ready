@@ -29,7 +29,7 @@ def synthetic(seed, forecast_exposures):
     return x, targets, future
 
 
-def fit(x, targets, future, seed=17, warmup=500, draws=600):
+def fit(x, targets, future, seed=17, warmup=500, draws=600, population_center=None):
     """Blocked Gibbs plus log-scale MH for population Dirichlet parameters.
 
     x and future contain disjoint players' three pre-cutoff season count vectors.
@@ -44,7 +44,11 @@ def fit(x, targets, future, seed=17, warmup=500, draws=600):
         if not np.issubdtype(counts.dtype, np.integer) or (counts < 0).any():
             raise ValueError("Event counts must be nonnegative integers")
     rng = np.random.default_rng(seed)
-    center = np.log(LEAGUE * 80)
+    league = LEAGUE if population_center is None else np.asarray(population_center, dtype=float)
+    if league.shape != (len(EVENTS),) or not np.isfinite(league).all() or (league <= 0).any():
+        raise ValueError("Population center must contain six positive probabilities")
+    league = league / league.sum()
+    center = np.log(league * 80)
     log_alpha = center.copy()
     weights = np.array([5., 4., 3.]) / 12
     pooled = np.concatenate((x, future))
