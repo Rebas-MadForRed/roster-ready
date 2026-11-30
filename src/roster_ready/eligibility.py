@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 FIELD_POSITIONS: tuple[str, ...] = ("C", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
@@ -39,6 +40,8 @@ FIELDING_COLUMNS: tuple[str, ...] = (
     "pa_fielded",
     "starts",
 )
+FIELDING_KEY: tuple[str, ...] = ("player_id", "position", "season", "team_id")
+COUNT_COLUMNS: tuple[str, ...] = ("games", "pa_fielded", "starts")
 
 # 資格表 basis 欄位的值
 RECORD = "record"  # 紀錄達門檻
@@ -75,10 +78,15 @@ class EligibilityRule:
 
 @dataclass(frozen=True)
 class EligibilityResult:
-    """資格表與沒有套用到的覆寫（覆寫的球員不在這次的名單中）。"""
+    """資格表、沒有套用到的覆寫（覆寫的球員不在這次的名單中），以及產生時用的截止日與規則。
+
+    `table` 與 `matrix()` 都是「球員 × 守位」方向；求解器請依標籤對齊，不要依位置。
+    """
 
     table: pd.DataFrame
     unused_overrides: pd.DataFrame
+    cutoff_date: str | None
+    rule: EligibilityRule
 
     def matrix(self) -> pd.DataFrame:
         """球員 × 九席的布林矩陣，列順序與輸入名單相同。"""
@@ -132,8 +140,8 @@ def validate_overrides(overrides: pd.DataFrame) -> pd.DataFrame:
     return overrides.reset_index(drop=True)
 
 
-def experience(fielding: pd.DataFrame, rule: EligibilityRule) -> pd.DataFrame:
-    """各球員 × 守位在指定球季內的累計經驗（跨隊、跨季加總）。"""
+def validate_fielding(fielding: pd.DataFrame) -> pd.DataFrame:
+    """檢查 `fielding` 符合資料交接約定 3.2，回傳次數欄位轉成 int64 的副本。"""
     missing = [c for c in FIELDING_COLUMNS if c not in fielding.columns]
     if missing:
         raise ValueError(f"fielding 缺少欄位 {missing}")
@@ -143,12 +151,37 @@ def experience(fielding: pd.DataFrame, rule: EligibilityRule) -> pd.DataFrame:
     bad = sorted(set(fielding["position"]) - set(FIELD_POSITIONS))
     if bad:
         raise ValueError(f"fielding 有不合法的守位 {bad}（DH 不應出現在 fielding）")
-    if (fielding[rule.metric] < 0).any():
-        raise ValueError(f"fielding 的 {rule.metric} 有負值")
 
-    used = fielding
+    fielding = fielding.copy()
+    for column in (*COUNT_COLUMNS, "season"):
+        values = pd.to_numeric(fielding[column], errors="coerce").to_numpy(
+            dtype="float64", na_value=np.nan
+        )
+        invalid = ~np.isfinite(values) | (values % 1 != 0)
+        if column in COUNT_COLUMNS:
+            invalid |= values < 0
+        if invalid.any():
+            rows = (np.flatnonzero(invalid) + 1).tolist()[:10]
+            raise ValueError(
+                f"fielding 的 {column} 必須是非空、非負的整數；有問題的列（前 10 筆）：{rows}"
+            )
+        fielding[column] = values.astype("int64")
+
+    duplicated = fielding.duplicated(list(FIELDING_KEY), keep=False)
+    if duplicated.any():
+        examples = fielding.loc[duplicated, list(FIELDING_KEY)].drop_duplicates().head(5)
+        raise ValueError(
+            "fielding 有重複的「球員 × 守位 × 球季 × 球隊」列，可能重複匯入：\n"
+            + examples.to_string(index=False)
+        )
+    return fielding
+
+
+def experience(fielding: pd.DataFrame, rule: EligibilityRule) -> pd.DataFrame:
+    """各球員 × 守位在指定球季內的累計經驗（跨隊、跨季加總）。"""
+    used = validate_fielding(fielding)
     if rule.seasons is not None:
-        used = fielding[fielding["season"].isin(rule.seasons)]
+        used = used[used["season"].isin(rule.seasons)]
     return (
         used.groupby(["player_id", "position"], as_index=False)[rule.metric]
         .sum()
@@ -231,7 +264,13 @@ def build_eligibility(
         "override_on",
     ]
     unused = overrides[~in_roster].reset_index(drop=True)
-    return EligibilityResult(table=table[columns], unused_overrides=unused)
+    cutoffs = fielding["cutoff_date"].unique()
+    return EligibilityResult(
+        table=table[columns].reset_index(drop=True),
+        unused_overrides=unused,
+        cutoff_date=str(cutoffs[0]) if len(cutoffs) else None,
+        rule=rule,
+    )
 
 
 def to_matrix(table: pd.DataFrame) -> pd.DataFrame:
@@ -266,18 +305,27 @@ def format_matrix(table: pd.DataFrame, names: Mapping[str, str] | None = None) -
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="產生守位紀錄資格矩陣（#9）")
     parser.add_argument("--config", type=Path, default=Path("config/eligibility.toml"))
-    parser.add_argument(
-        "--overrides", type=Path, default=Path("data/manual/eligibility_overrides.csv")
+    overrides_group = parser.add_mutually_exclusive_group()
+    overrides_group.add_argument(
+        "--overrides",
+        type=Path,
+        default=Path("data/manual/eligibility_overrides.csv"),
+        help="人工覆寫 CSV；檔案不存在時報錯",
     )
-    parser.add_argument("--fielding", type=Path, help="fielding parquet；省略時用假資料")
-    parser.add_argument("--roster", type=Path, help="roster CSV；省略時用假資料")
+    overrides_group.add_argument("--no-overrides", action="store_true", help="不套用人工覆寫")
+    parser.add_argument("--fielding", type=Path, help="fielding parquet；與 --roster 成對提供")
+    parser.add_argument("--roster", type=Path, help="roster CSV；與 --fielding 成對提供")
     parser.add_argument("--out", type=Path, help="把完整資格表寫成 CSV")
     args = parser.parse_args(argv)
+    if (args.fielding is None) != (args.roster is None):
+        parser.error("--fielding 與 --roster 必須一起提供；兩者都省略時才使用假資料")
+    if not args.no_overrides and not args.overrides.exists():
+        parser.error(f"找不到覆寫檔 {args.overrides}；不套用覆寫請改用 --no-overrides")
 
     rule = load_rule(args.config)
-    overrides = load_overrides(args.overrides) if args.overrides.exists() else None
+    overrides = None if args.no_overrides else load_overrides(args.overrides)
     names: dict[str, str] = {}
-    if args.fielding is None or args.roster is None:
+    if args.fielding is None:
         from roster_ready import fake_data
 
         fielding, roster = fake_data.fake_fielding(), fake_data.fake_roster()
@@ -288,7 +336,7 @@ def main(argv: list[str] | None = None) -> None:
         roster = pd.read_csv(args.roster, dtype=str)
 
     result = build_eligibility(fielding, roster["player_id"], rule, overrides)
-    print(f"門檻：{rule.metric}，球季 {rule.seasons or '全部'}")
+    print(f"截止日：{result.cutoff_date}　門檻：{rule.metric}，球季 {rule.seasons or '全部'}")
     print(format_matrix(result.table, names))
     if not result.unused_overrides.empty:
         print(f"\n有 {len(result.unused_overrides)} 筆覆寫的球員不在名單中，未套用。")

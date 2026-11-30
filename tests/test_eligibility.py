@@ -155,6 +155,57 @@ def test_fielding_with_dh_is_rejected():
         el.build_eligibility(fielding(("P1", 2026, "DH", 5, 5, 20)), ["P1"], rule())
 
 
+def test_duplicate_fielding_rows_are_rejected():
+    f = fielding(("P1", 2026, "SS", 3, 3, 12), ("P1", 2026, "SS", 3, 3, 12))
+    with pytest.raises(ValueError, match="重複"):
+        el.build_eligibility(f, ["P1"], rule())
+
+
+@pytest.mark.parametrize("column", ["games", "starts", "pa_fielded"])
+@pytest.mark.parametrize("value", [2.5, float("nan"), float("inf"), -1, None])
+def test_invalid_counts_are_rejected_in_every_column(column, value):
+    # 非所選指標（metric=games 時的 starts、pa_fielded）也要檢查。
+    f = fielding(("P1", 2026, "SS", 3, 3, 12, "T1"), ("P1", 2026, "SS", 3, 3, 12, "T2"))
+    f[column] = f[column].astype("object")
+    f.loc[0, column] = value
+    with pytest.raises(ValueError, match=column):
+        el.build_eligibility(f, ["P1"], rule())
+
+
+def test_nullable_na_count_is_rejected_not_treated_as_no_record():
+    f = fielding(("P1", 2026, "SS", 3, 3, 12))
+    f["games"] = pd.array([pd.NA], dtype="Int64")
+    with pytest.raises(ValueError, match="games"):
+        el.build_eligibility(f, ["P1"], rule())
+
+
+def test_nullable_int_counts_are_accepted():
+    f = fielding(("P1", 2026, "SS", 5, 5, 20))
+    for column in ("games", "starts", "pa_fielded", "season"):
+        f[column] = f[column].astype("Int64")
+    assert cell(el.build_eligibility(f, ["P1"], rule()), "P1", "SS").eligible
+
+
+def test_fielding_only_player_is_left_out():
+    f = fielding(("P1", 2026, "SS", 50, 50, 200), ("P2", 2026, "SS", 50, 50, 200))
+    r = el.build_eligibility(f, ["P1"], rule())
+    assert set(r.table.player_id) == {"P1"}
+
+
+def test_empty_roster_gives_empty_matrix():
+    m = el.build_eligibility(fake_data.fake_fielding(), [], rule()).matrix()
+    assert m.shape == (0, len(el.POSITIONS))
+    assert list(m.columns) == list(el.POSITIONS)
+
+
+def test_result_records_cutoff_and_rule():
+    r_ = rule()
+    result = el.build_eligibility(fake_data.fake_fielding(), ["FK001"], r_)
+    assert result.cutoff_date == fake_data.FAKE_CUTOFF_DATE
+    assert result.rule == r_
+    assert el.build_eligibility(fielding(), ["P1"], r_).cutoff_date is None
+
+
 def test_duplicate_players_are_rejected():
     with pytest.raises(ValueError, match="重複"):
         el.build_eligibility(fielding(), ["P1", "P1"], rule())
@@ -265,17 +316,62 @@ def test_write_fake_data(tmp_path):
     assert len(pd.read_csv(paths["roster"])) == 15
 
 
+CONFIG = str(ROOT / "config" / "eligibility.toml")
+OVERRIDES = str(ROOT / "data" / "manual" / "eligibility_overrides.csv")
+
+
 def test_cli_runs_on_fake_data(capsys, tmp_path):
+    out = tmp_path / "table.csv"
+    el.main(["--config", CONFIG, "--overrides", OVERRIDES, "--out", str(out)])
+    printed = capsys.readouterr().out
+    assert "假游擊" in printed
+    assert fake_data.FAKE_CUTOFF_DATE in printed
+    assert len(pd.read_csv(out)) == 15 * len(el.POSITIONS)
+
+
+def test_cli_applies_overrides(tmp_path):
+    path, out = tmp_path / "overrides.csv", tmp_path / "table.csv"
+    overrides(("FK001", "C", "remove", "測試", "yush", "2026-11-30")).to_csv(path, index=False)
+    el.main(["--config", CONFIG, "--overrides", str(path), "--out", str(out)])
+    table = pd.read_csv(out)
+    row = table[(table.player_id == "FK001") & (table.position == "C")].iloc[0]
+    assert not row.eligible
+    assert row.basis == el.OVERRIDE_REMOVE
+
+
+def test_cli_rejects_missing_overrides_file(tmp_path):
+    with pytest.raises(SystemExit):
+        el.main(["--config", CONFIG, "--overrides", str(tmp_path / "typo.csv")])
+
+
+def test_cli_no_overrides_flag(capsys):
+    el.main(["--config", CONFIG, "--no-overrides"])
+    assert "假游擊" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--fielding", "--roster"])
+def test_cli_requires_fielding_and_roster_together(flag, tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        el.main(["--config", CONFIG, "--overrides", OVERRIDES, flag, str(tmp_path / "x")])
+    assert "使用假資料" not in capsys.readouterr().out
+
+
+def test_cli_reads_given_files(tmp_path, capsys):
+    paths = fake_data.write_fake_data(tmp_path)
     out = tmp_path / "table.csv"
     el.main(
         [
             "--config",
-            str(ROOT / "config" / "eligibility.toml"),
+            CONFIG,
             "--overrides",
-            str(tmp_path / "missing.csv"),
+            OVERRIDES,
+            "--fielding",
+            str(paths["fielding"]),
+            "--roster",
+            str(paths["roster"]),
             "--out",
             str(out),
         ]
     )
-    assert "假游擊" in capsys.readouterr().out
+    assert "使用假資料" not in capsys.readouterr().out
     assert len(pd.read_csv(out)) == 15 * len(el.POSITIONS)
