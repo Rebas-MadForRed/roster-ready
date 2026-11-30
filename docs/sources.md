@@ -3,6 +3,7 @@
 ## 專案來源
 
 - [初審企畫書](references/proposal.pdf)：使用者提供的 18 頁 Bayesian Marcel 更新版；2026-11-21 匯入。原始檔名為 `一怒為紅顏_陣容有備_初審提案企畫書.pdf`。其中舊模型、資料品質與求解試算為文件引用，本 repo 尚未重現。
+- [Office Hour 回饋摘要](references/office-hour-2026-11-24.md)：2026-11-24 線上 Office Hour 會議小記錄的摘要與對計畫的影響；原始 PDF 不入 Git。
 - [比賽規則](https://blog.rebas.tw/articles/4136)：2026-11-21 查閱；時程與要求以主辦單位最新公告為準。
 
 ## 預計資料來源
