@@ -58,15 +58,20 @@ def rank_lineups(snapshot, top=3, *, batting_rates=None):
     for i, p in enumerate(players):
         if p["id"] in snapshot["unavailable"]:
             continue
-        bat = (rate(p["batting"], "pa", pa_prior, start) if batting_rates is None
-               else number(batting_rates[p["id"]]))
+        bat = (
+            rate(p["batting"], "pa", pa_prior, start)
+            if batting_rates is None
+            else number(batting_rates[p["id"]])
+        )
         for pos in set(p["eligible"]) & set(slots):
             glove = 0.0
             if pos != "DH":
                 history = p["fielding"].get(pos)
-                if not history or not any(row["innings"] > 0 and
-                        0 <= start.year - date.fromisoformat(row["through"]).year <= 3
-                        for row in history):
+                if not history or not any(
+                    row["innings"] > 0
+                    and 0 <= start.year - date.fromisoformat(row["through"]).year <= 3
+                    for row in history
+                ):
                     continue
                 glove = rate(history, "innings", inn_prior, start)
             scores[pos, i] = (
@@ -75,13 +80,19 @@ def rank_lineups(snapshot, top=3, *, batting_rates=None):
             )
 
     def describe(indices):
-        offense = sum(scores[pos, i][0] for pos, i in zip(slots, indices))
-        defense = sum(scores[pos, i][1] for pos, i in zip(slots, indices))
-        return dict(lineup=dict(zip(slots, (ids[i] for i in indices))),
-                    batting_runs=offense, fielding_runs=defense, total_runs=offense + defense)
+        offense = sum(scores[pos, i][0] for pos, i in zip(slots, indices, strict=True))
+        defense = sum(scores[pos, i][1] for pos, i in zip(slots, indices, strict=True))
+        return dict(
+            lineup=dict(zip(slots, (ids[i] for i in indices), strict=True)),
+            batting_runs=offense,
+            fielding_runs=defense,
+            total_runs=offense + defense,
+        )
 
     baseline = tuple(ids.index(snapshot["baseline"][p]) for p in slots)
-    if len(set(baseline)) != len(slots) or any(k not in scores for k in zip(slots, baseline)):
+    if len(set(baseline)) != len(slots) or any(
+        k not in scores for k in zip(slots, baseline, strict=True)
+    ):
         raise ValueError("Direct-replacement baseline is unavailable or ineligible")
     reference = describe(baseline)
 
