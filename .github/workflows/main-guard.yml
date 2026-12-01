@@ -24,14 +24,22 @@ jobs:
           COMPARE: ${{ github.event.compare }}
         run: |
           set -eu
-          shas=$(jq -r '.commits[].id' "$GITHUB_EVENT_PATH")
+          shas=$(python -c '
+          import json, os
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              print("\n".join(commit["id"] for commit in json.load(event)["commits"]))
+          ')
           offenders=""
           for sha in $shas; do
             merged=""
             for attempt in 1 2 3; do
-              merged=$(gh api "repos/$REPO/commits/$sha/pulls" | jq -r --arg repo "$REPO" \
-                '[.[] | select(.merged_at != null and .base.ref == "main" and
-                  .base.repo.full_name == $repo) | .number] | first // empty')
+              merged=$(gh api "repos/$REPO/commits/$sha/pulls" | python -c '
+          import json, os, sys
+          prs = json.load(sys.stdin)
+          print(next((pr["number"] for pr in prs
+              if pr.get("merged_at") is not None and pr["base"]["ref"] == "main"
+              and pr["base"]["repo"]["full_name"] == os.environ["REPO"]), ""))
+          ')
               [ -n "$merged" ] && break
               sleep 10
             done

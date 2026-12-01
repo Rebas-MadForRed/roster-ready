@@ -16,6 +16,10 @@ Validation in the isolated worktree: `uv sync --locked --offline --dev`, Ruff ch
 
 ## Historical entries (commands and plans may be superseded)
 
+### 2026-12-01 follow-up — remove the hidden jq test dependency
+
+The user reproduced partial pytest failures on the normal PATH: the main workflow tests exited 127 with `jq: command not found`. The earlier successful run depended on a temporary PATH adjustment and did not fix that prerequisite. The guard workflow now parses the event and PR JSON with Python's standard library, preserving the merged-main-PR filter, repository check, retries and force-push detection. Test shell stubs use explicit LF endings and the test's own Python interpreter; local shell functions ensure `gh` and `sleep` cannot fall through to real commands. A failing `jq` stub exercises the actual workflow body and guards against reintroducing the dependency. The focused three workflow tests and four subtests pass without a jq PATH adjustment. An independent agent reviewed the change and found no actionable issues. The user has now authorized opening the issue #25 PR; model and solver scope remains unchanged.
+
 ### 2026-11-24 — Short-term replacement lineups
 
 The coaching decision is who starts while a position player is unavailable. Rank complete assignments across the specified positions, including the option to move another starter. Positions omitted from a snapshot are assumed fixed and their occupants must be excluded from the candidate pool. Each candidate can occupy one slot.

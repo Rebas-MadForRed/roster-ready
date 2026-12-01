@@ -141,18 +141,25 @@ class MainWorkflowTests(unittest.TestCase):
             gh = cwd / "gh"
             gh.write_text(
                 '#!/bin/sh\ncase "$1" in\n'
-                'api) if [ "$3" = "--jq" ]; then\n'
-                '       jq -r "$4" "$FIXTURE_DIR/prs.json"\n'
-                '     else cat "$FIXTURE_DIR/prs.json"; fi ;;\n'
+                'api) cat "$FIXTURE_DIR/prs.json" ;;\n'
                 'issue) touch "$FIXTURE_DIR/issue-created" ;;\n'
-                "*) exit 99 ;;\nesac\n"
+                "*) exit 99 ;;\nesac\n",
+                newline="\n",
             )
             gh.chmod(0o755)
             sleep = cwd / "sleep"
-            sleep.write_text("#!/bin/sh\nexit 0\n")
+            sleep.write_text("#!/bin/sh\nexit 0\n", newline="\n")
             sleep.chmod(0o755)
             script = textwrap.dedent(
                 WORKFLOW.read_text(encoding="utf-8").split("        run: |\n", 1)[1]
+            )
+            # Use the test interpreter and local stubs on both Windows and POSIX.
+            # A poison jq function proves the workflow no longer needs that binary.
+            script = (
+                'python() { "$GUARD_TEST_PYTHON" "$@"; }\n'
+                'gh() { /bin/sh ./gh "$@"; }\n'
+                'sleep() { /bin/sh ./sleep "$@"; }\n'
+                'jq() { echo "unexpected jq dependency" >&2; return 99; }\n' + script
             )
             result = subprocess.run(
                 ["bash", "-e", "-o", "pipefail", "-c", script],
@@ -167,9 +174,11 @@ class MainWorkflowTests(unittest.TestCase):
                     "FORCED": str(forced).lower(),
                     "COMPARE": "https://example.invalid/compare",
                     "GH_TOKEN": "test-token",
+                    "GUARD_TEST_PYTHON": sys.executable,
                 },
                 encoding="utf-8",
                 capture_output=True,
+                timeout=30,
             )
             return result, (cwd / "issue-created").exists()
 

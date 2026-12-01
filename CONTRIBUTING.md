@@ -12,6 +12,8 @@ sh scripts/setup-dev.sh
 
 `setup-dev.sh` 會啟用 repo 內的 git hooks（`core.hooksPath=.githooks`）並依 `uv.lock` 安裝環境。資料下載方式見 README 與 `data/manifests/`。
 
+完整測試會執行 Git 與 Bash；Windows 請安裝 Git for Windows 並讓其 Bash 可執行。main guard 使用 Python 標準函式庫解析 JSON，不需要另外安裝 `jq`。測試中的 GitHub 操作與等待均使用本機替身，不會建立真正的 issue。
+
 ## 為什麼需要這些保護
 
 Org 為 GitHub Free 方案，private repo 無法使用 branch protection / rulesets，平台不會阻擋直接推 `main`。因此以多層方式維持「main 只經由 PR 改變」：
