@@ -16,6 +16,18 @@ A version-2 snapshot contains the `as_of` date, `end` date, `team`, modeled `pos
 
 A scenario specifies one distinct baseline player for each modeled slot. Unavailable players, players fixed outside modeled slots, per-game exclusions, return dates, locked positions, and rolling start limits can restrict assignment. Model settings can override the snapshot defaults: `season_weights` (1, .8, .6), `league_prior_pa` (240), `update_prior_pa` (240), `event_values`, `defense_prior_innings` (400) and `defense_sd_runs_per_1000` (10). These settings and the illustrative linear run values are assumptions. The paired uncertainty interval describes the expected contribution difference, while actual game results have additional variation.
 
+## Show a stat for each position
+
+```powershell
+uv run python -m roster_ready.customize.explain_positions my_snapshot.json my_scenario.json
+```
+
+The output maps first-game positions to stat names. Add `--all-candidates` for a map keyed by player ID within each position. The recommended player is compared with the candidate whose full lineup scores highest when that candidate is forced into the position. Other feasible candidates are compared with the recommended player. The stat is the biggest positive difference at that position in modeled runs per start. A `null` means there is no feasible comparator or no positive stat with comparable evidence. The label describes the player's edge at the position. The complete lineup can also benefit from changes elsewhere.
+
+The command reads your local snapshot and scenario. Batting labels use the supplied event counts and the fixed Marcel projection, including at DH. For fielding labels, add a `components` object to each row at that position, for example `{"through":"2025-12-31","metric":"FRV","innings":500,"runs":4,"components":{"Range":3,"Throwing":1}}`. Use the same stat names across players and seasons, with signed values in runs that sum to the row's FRV. Both candidates need comparable measurements for a fielding stat. The command uses the same season weights and innings adjustment as the optimizer. Standalone measurements such as Sprint Speed and arm velocity have no run value in the current objective.
+
+For a reference input, run the MLB adapter below with `--include-components`. It saves the applicable Baseball Savant components in the local snapshot using completed seasons before the decision year. The explanation command also accepts a snapshot built from your own data with the same fields.
+
 ## MLB reference adapter and replay
 
 ```powershell
