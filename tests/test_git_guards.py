@@ -151,7 +151,9 @@ class MainWorkflowTests(unittest.TestCase):
             sleep = cwd / "sleep"
             sleep.write_text("#!/bin/sh\nexit 0\n")
             sleep.chmod(0o755)
-            script = textwrap.dedent(WORKFLOW.read_text().split("        run: |\n", 1)[1])
+            script = textwrap.dedent(
+                WORKFLOW.read_text(encoding="utf-8").split("        run: |\n", 1)[1]
+            )
             result = subprocess.run(
                 ["bash", "-e", "-o", "pipefail", "-c", script],
                 cwd=cwd,
@@ -166,7 +168,7 @@ class MainWorkflowTests(unittest.TestCase):
                     "COMPARE": "https://example.invalid/compare",
                     "GH_TOKEN": "test-token",
                 },
-                text=True,
+                encoding="utf-8",
                 capture_output=True,
             )
             return result, (cwd / "issue-created").exists()

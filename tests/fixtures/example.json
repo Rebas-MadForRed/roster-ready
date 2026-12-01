@@ -1,0 +1,23 @@
+{
+  "as_of": "2024-06-17",
+  "end": "2024-06-20",
+  "game_dates": ["2024-06-17", "2024-06-18", "2024-06-20"],
+  "unavailable": ["Starting SS"],
+  "baseline": {"SS": "Backup SS", "3B": "Starting 3B"},
+  "prior_exposure": {"pa": 200, "innings": 400},
+  "pa_per_start": 4,
+  "innings_per_start": 9,
+  "players": [
+    {"id": "Starting SS", "eligible": ["SS"], "batting": [], "fielding": {}},
+    {"id": "Starting 3B", "eligible": ["SS", "3B"],
+     "batting": [{"through":"2023-10-01","runs":12,"pa":480}],
+     "fielding": {"SS":[{"through":"2023-10-01","runs":1,"innings":100}],
+                  "3B":[{"through":"2023-10-01","runs":3,"innings":700}]}},
+    {"id": "Backup SS", "eligible": ["SS"],
+     "batting": [{"through":"2023-10-01","runs":-8,"pa":210}],
+     "fielding": {"SS":[{"through":"2023-10-01","runs":5,"innings":300}]}},
+    {"id": "Bench 3B", "eligible": ["3B"],
+     "batting": [{"through":"2023-10-01","runs":8,"pa":230}],
+     "fielding": {"3B":[{"through":"2023-10-01","runs":-2,"innings":220}]}}
+  ]
+}
