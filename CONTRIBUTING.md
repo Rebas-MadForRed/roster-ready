@@ -47,10 +47,10 @@ Hooks 只在執行過 `setup-dev.sh` 的 clone 生效。緊急情況（例如修
 
 - **一個 agent 一個 worktree**：同一台電腦上兩個 agent 永遠在不同資料夾與 branch 工作，不會互相覆蓋檔案。
 - **交叉 review**：Claude 寫的 PR 讓 Codex review，Codex 寫的讓 Claude review；涉及先驗、時間切分、區間、守位資格的變更必須有人類 review。
-- **分工依模組邊界**（見 docs/architecture.md）：資料匯入與檢核、Bayesian Marcel、守位指派求解、缺陣與補強比較、Streamlit 介面。先在 issue 或 PR 中定好模組間介面（資料表 schema、函式簽名），再平行開發。
+- **分工依模組邊界**（見 docs/architecture.md）：資料匯入與檢核、固定 Marcel、守位指派求解、缺陣與補強比較、Streamlit 介面。先在 issue 或 PR 中定好模組間介面（資料表 schema、函式簽名），再平行開發。
 - 個人偏好放 `.claude/settings.local.json`（不入 Git）；共用設定改 `.claude/settings.json` 需走 PR。
 
 ## 資料與大型檔案
 
 - 原始資料各自依 manifest 下載並核對 sha256。
-- 後驗樣本、模型快取不進 Git；需要共享時放團隊雲端並在 `data/manifests/` 記錄版本、checksum 與產生的 commit。
+- 模型快取與研究產出不進 Git；需要共享時放團隊雲端並在 `data/manifests/` 記錄版本、checksum 與產生的 commit。

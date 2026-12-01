@@ -6,7 +6,7 @@
 
 以整體野手陣容為單位，分析單人／雙人缺陣後的守位覆蓋、連鎖移防與預估進攻差距，並在一致條件下比較候選人的補強效益。
 
-目前可執行 **Customize 自訂資料流程**，以固定權重 Marcel 預測並求解先發陣容。MLB 是此流程的參考資料來源；**CPBL 流程**另有目錄，待接上 Rebas Open Data。兩者共用預測與求解核心。操作與驗證請見 [模型指南](MODEL_GUIDE.md)。
+目前可執行 **Customize 自訂資料流程**，以固定權重 Marcel 預測並求解先發陣容。MLB 是此流程的參考資料來源；**CPBL 流程**另有目錄，待接上 Rebas Open Data。MLB 參考程式保留作方法驗證；CPBL 依 #17 交接格式接上 A／B 線各自維護的實作，不假設採用此分支的 MILP。操作與驗證請見 [模型指南](MODEL_GUIDE.md)。
 
 ## 開始開發
 
@@ -51,7 +51,7 @@ shasum -a 256 *.zip   # 與 manifest 的 sha256 比對
 ## 目錄
 
 ```text
-src/roster_ready/            共用固定權重 Marcel 與陣容求解
+src/roster_ready/            固定 Marcel 與既有 MLB 參考求解程式
 src/roster_ready/customize/  自訂快照、MLB 參考匯入與驗證
 src/roster_ready/cpbl/       Rebas Open Data 流程的開發入口
 config/             可重現的分析設定範本
@@ -68,6 +68,7 @@ docs/               架構、開發規劃、來源與企畫書
 
 ## 專案文件
 
+- [資料交接約定與使用者設定](docs/data-contract.md)
 - [架構與分析原則](docs/architecture.md)
 - [開發規劃](docs/roadmap.md)
 - [資料來源與競賽交付](docs/sources.md)

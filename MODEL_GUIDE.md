@@ -1,6 +1,6 @@
 # Roster Ready lineup runner
 
-The supported forecast is fixed Marcel. The solver maximizes expected batting and position-specific fielding contribution under roster, eligibility, availability, and workload constraints. The `customize` and `cpbl` packages are separate input paths. CPBL ingestion, RE24 calibration, and the defensive trust export are pending.
+The supported forecast is fixed Marcel. The solver maximizes expected batting and position-specific fielding contribution under roster, eligibility, availability, and workload constraints. The `customize` package is an MLB/reference workflow. The `cpbl` package is only an ingestion placeholder; the A/B handoff follows [contract #17](docs/data-contract.md). No new model or solver is introduced here. CPBL ingestion, RE24 calibration, and the defensive trust export are pending.
 
 ## Run a custom snapshot
 
@@ -14,7 +14,7 @@ The desktop runner uses Tkinter where installed. It accepts the same snapshot an
 
 A version-2 snapshot contains the `as_of` date, `end` date, `team`, modeled `positions`, dated `games` with string IDs, `players`, and six league event probabilities. Every player has a unique string `id`, name, eligible positions, a `through` date strictly before `as_of`, three historical six-event count vectors ordered newest first, a current-season count vector, and a `fielding` mapping. A missing season supplies zero observations and adds no evidence. The event order is other PA, BB/HBP, 1B, 2B, 3B, HR. Fielding rows use pre-cutoff runs and innings at the actual position. The current adapter accepts position-specific Fielding Run Value. Omit defense evidence if the source does not provide compatible run values. Put source-specific metadata in additional fields; the current model only consumes the documented features. Do not mix player ID namespaces without a crosswalk.
 
-A scenario specifies one distinct baseline player for each modeled slot. Unavailable players, players fixed outside modeled slots, per-game exclusions, return dates, locked positions, and rolling start limits can restrict assignment. Model settings can override the snapshot defaults: `season_weights` (1, .8, .6), `league_prior_pa` (240), `update_prior_pa` (240), `event_values`, `defense_prior_innings` (400) and `defense_sd_runs_per_1000` (10). These settings and the illustrative linear run values are assumptions. The paired uncertainty interval describes the expected contribution difference, while actual game results have additional variation.
+A scenario specifies one distinct baseline player for each modeled slot. Unavailable players, players fixed outside modeled slots, per-game exclusions, return dates, locked positions, and rolling start limits can restrict assignment. Edit `model_settings` in the **snapshot** (the scenario does not override model settings): `season_weights` (1, .8, .6), `league_prior_pa` (240), `update_prior_pa` (240), `event_values`, `defense_prior_innings` (400) and `defense_sd_runs_per_1000` (10). These settings and the illustrative linear run values are assumptions. The paired uncertainty interval describes the expected contribution difference, while actual game results have additional variation.
 
 ## MLB reference adapter and replay
 
@@ -36,4 +36,14 @@ KNN remains offline with zero effect on lineup rankings. In the BABIP-adjusted 2
 uv run python -m roster_ready.customize.bat_speed_experiment --offline --output data/customize/generated/bat_speed_holdout_2025.json
 ```
 
-The retired Bayesian prototype remains in Git history. MLB results do not establish CPBL forecast accuracy. The Rebas pipeline needs the agreed CPBL data contract and training-period run weights before delivery.
+Historical experiments are retained in [DEVLOG.md](DEVLOG.md) and Git history only. MLB results do not establish CPBL forecast accuracy. The Rebas pipeline needs the agreed CPBL data contract and training-period run weights before delivery.
+
+## User-selected settings and ownership
+
+Copy `config/customize.example.toml`, edit it, and pass `--settings <your-file.toml>` to either `roster_ready.customize.mlb_data` or `roster_ready.customize.season_backtest`. The existing reference defaults reproduce old experiments; they are editable assumptions, not team-approved CPBL values. Invalid numbers and unknown keys fail before fetching data. Effective settings are saved in the snapshot or replay summary.
+
+The importer records `model_settings` and `eligibility_settings`. Each position has its own positive `min_innings`; `allow_primary_position` and `dh_all_fielders` can be disabled. These MLB screening rules are separate from CPBL record qualification and coach `min_starts`. Regenerate a snapshot after changing eligibility; editing metadata alone does not rebuild its player list.
+
+The season replay accepts the same event values, historical weights, league/update strengths, defensive prior innings and defensive SD. These edits parameterize the existing calculation only. A custom snapshot can set the same `model_settings` directly; desktop runs preserve them.
+
+The #17 contract uses Rebas IDs, relative runs per PA, cutoff-exclusive data and fixed Marcel `draw = 0`. MLBAM IDs, FRV and the reference runner's uncalibrated intervals must not be relabeled as CPBL projections or defensive trust. A line owns CPBL model/export work; B line owns qualification, coach controls and its single-game solver. The existing multi-game MILP stays an extension pending that handoff.

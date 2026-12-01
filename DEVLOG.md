@@ -1,4 +1,22 @@
-# 2026-11-24 — Short-term replacement lineups
+# Development record
+
+## 2026-12-01 — Issue #25 packaging and contract settings
+
+Reviewed issue #25 and PR #17, including their discussion. The earlier `b183f18` commit already moved runtime modules to `src/roster_ready/`, tests to `tests/`, and small fixtures to `tests/fixtures/`. This follow-up preserves that layout and verifies pytest discovery. Work is isolated on `codex/issue25-contract-settings`, based on current main plus the packaged reference branch; concurrent CPBL work is excluded.
+
+The MLB importer and season replay now accept `--settings` with a user-edited TOML file. Historical example values remain 400 defensive prior innings, SD 10 runs per 1,000 innings, nine innings per position, primary-position/DH allowances, the six linear event values, season weights and regression strengths. They are editable assumptions, not human-approved CPBL defaults. Inputs are validated, and effective settings are recorded in snapshots/replay reports. Custom snapshots already support `model_settings`; the guide now correctly distinguishes them from scenario settings.
+
+The active contract summary preserves #17's Rebas IDs, units, cutoff-exclusive semantics and file paths. Fixed Marcel exports use `draw = 0`, `n_draws = 1`. CPBL coach weights, trust-score choices and `min_starts` remain user/team decisions with A/B ownership; no new CPBL model, exporter, coach-settings implementation or solver was added. Existing core model and solver files were not modified. The MLB replay changes only wire settings into its existing calculation.
+
+Bayesian prediction is retired from active architecture and roadmap. The November experiment below, the original proposal and the archived #17 draft are historical records only. Its convergence/calibration limitations were not resolved, and no further design depends on it. Existing MLB uncertainty simulations are retained as uncalibrated research outputs, not CPBL posterior exports.
+
+No PR, issue comment or push was requested or performed. New commits use Conventional Commits; old shared history is not rewritten.
+
+Validation in the isolated worktree: `uv sync --locked --offline --dev`, Ruff check and format check passed; pytest discovered and passed 127 tests plus 63 subtests. Three existing NumPy warnings occur in the eligibility tests that deliberately supply infinity. The source distribution and wheel built successfully and contain the expected runtime modules, tests and example configuration. The custom snapshot CLI smoke test completed and wrote a local report. On Windows, the workflow tests need Git Bash and the existing local `jq.exe` on PATH; the sandbox initially blocked Git Bash, so the successful full run used normal process permissions. No guard or test was skipped or disabled.
+
+## Historical entries (commands and plans may be superseded)
+
+### 2026-11-24 — Short-term replacement lineups
 
 The coaching decision is who starts while a position player is unavailable. Rank complete assignments across the specified positions, including the option to move another starter. Positions omitted from a snapshot are assumed fixed and their occupants must be excluded from the candidate pool. Each candidate can occupy one slot.
 
