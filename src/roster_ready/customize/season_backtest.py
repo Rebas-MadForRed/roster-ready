@@ -11,9 +11,10 @@ from urllib.parse import urlencode
 import numpy as np
 
 from roster_ready.customize.mlb_data import POSITIONS, PublicData, events, frv_rows, innings, season
+from roster_ready.customize.settings import eligible_positions, load_settings, resolve_settings
 from roster_ready.decision_model import InfeasiblePlan, compare, optimize, score_assignments
 from roster_ready.lineup_oracle import exact_lineup
-from roster_ready.marcel import VALUES, fixed_preseason, fixed_update
+from roster_ready.marcel import fixed_preseason, fixed_update
 
 SLOTS = (*POSITIONS, "DH")
 
@@ -156,26 +157,31 @@ def coach_lineup(box):
     return lineup, actual
 
 
-def daily_projection(roster, inputs, priors, cutoff, league, draws=1200):
+def daily_projection(roster, inputs, priors, cutoff, league, draws=1200, settings=None):
     """Use fixed preseason rates and completed earlier-date PA only."""
+    settings = resolve_settings(settings)
+    model = settings["model_settings"]
+    values = np.asarray(model["event_values"])
+    defense_prior = model["defense_prior_innings"]
+    defense_scale = model["defense_sd_runs_per_1000"] / 1000
     rng = np.random.default_rng(int(cutoff.replace("-", "")))
     evidence, batting, fielding, players, counts_by_player = {}, {}, {}, [], {}
     for pid, (name, primary) in sorted(roster.items()):
         info = inputs[pid]
         current = sum((v for day, v in info["batting"] if day < cutoff), np.zeros(6, dtype=int))
         counts_by_player[pid] = int(current.sum())
-        alpha, mean = fixed_update(priors[pid], current)
+        alpha, mean = fixed_update(priors[pid], current, model["update_prior_pa"])
         sampled = rng.gamma(alpha, size=(draws, len(alpha)))
         sampled /= sampled.sum(axis=-1, keepdims=True)
-        batting[pid] = (sampled - league) @ VALUES
+        batting[pid] = (sampled - league) @ values
         experience = info["experience"].copy()
         for day, pos, value in info["fielding"]:
             if day < cutoff:
                 experience[pos] += value
-        eligible = [p for p in SLOTS if p == "DH" or p == primary or experience[p] >= 9]
+        eligible = eligible_positions(experience, primary, settings["eligibility"])
         players.append(dict(id=pid, name=name, eligible=eligible))
         e = dict(
-            batting_runs_per_600=float((mean - league) @ VALUES * 600),
+            batting_runs_per_600=float((mean - league) @ values * 600),
             defense={},
             event_probabilities=mean,
         )
@@ -184,29 +190,42 @@ def daily_projection(roster, inputs, priors, cutoff, league, draws=1200):
                 (1 - 0.2 * (int(cutoff[:4]) - y - 1), row) for y, row in info["frv"].get(pos, [])
             ]
             exposure = sum(w * row["innings"] for w, row in weighted)
-            rate = sum(w * row["runs"] for w, row in weighted) / (400 + exposure)
-            sd = 0.01 * np.sqrt(400 / (400 + exposure)) if pos != "DH" else 0
+            rate = sum(w * row["runs"] for w, row in weighted) / (defense_prior + exposure)
+            sd = (
+                defense_scale * np.sqrt(defense_prior / (defense_prior + exposure))
+                if pos != "DH"
+                else 0
+            )
             fielding[pid, pos] = rng.normal(rate, sd, draws)
             e["defense"][pos] = dict(mean_per_1000=rate * 1000, observed=bool(exposure))
         evidence[pid] = e
     return players, dict(batting=batting, fielding=fielding, evidence=evidence), counts_by_player
 
 
-def replay(client, team, year, output, draws, certify=False):
+def replay(client, team, year, output, draws, certify=False, settings=None):
+    settings = resolve_settings(settings)
+    model = settings["model_settings"]
     games, rosters, past, histories, current, frv, boxes = fetch_season(client, team, year)
     league = np.sum(list(past[year - 1].values()), axis=0, dtype=float)
     league /= league.sum()
     inputs = {
         pid: player_inputs(pid, year, past, histories[pid], current[pid], frv) for pid in histories
     }
-    priors = {pid: fixed_preseason(p["history"], league) for pid, p in inputs.items()}
+    priors = {
+        pid: fixed_preseason(
+            p["history"], league, model["league_prior_pa"], model["season_weights"]
+        )
+        for pid, p in inputs.items()
+    }
     rows, daily = [], {}
     log_loss = Counter()
     for game in games:
         cutoff = game["date"]
         if cutoff not in daily:
             daily.clear()
-            daily[cutoff] = daily_projection(rosters[cutoff], inputs, priors, cutoff, league, draws)
+            daily[cutoff] = daily_projection(
+                rosters[cutoff], inputs, priors, cutoff, league, draws, settings
+            )
         players, projection, pa = daily[cutoff]
         entry = dict(**game, status="compared", prior_pa=pa)
         rows.append(entry)
@@ -290,6 +309,7 @@ def replay(client, team, year, output, draws, certify=False):
         if log_loss["pa"]
         else {},
         method="fixed",
+        settings=settings,
         uncertainty_draws=draws,
         methodology=(
             "Fixed Marcel using cumulative prior-day MLB PA. Same-date games share "
@@ -362,6 +382,7 @@ if __name__ == "__main__":
         "--output", type=Path, default=Path("data/customize/generated/season_backtest")
     )
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--settings", type=Path, help="User-edited customize TOML settings")
     parser.add_argument(
         "--certify",
         action="store_true",
@@ -380,4 +401,5 @@ if __name__ == "__main__":
         args.output,
         args.draws,
         args.certify,
+        load_settings(args.settings),
     )

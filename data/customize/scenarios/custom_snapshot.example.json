@@ -154,5 +154,24 @@
       "through": "2025-06-30",
       "fielding": {}
     }
-  ]
+  ],
+  "model_settings": {
+    "season_weights": [
+      1.0,
+      0.8,
+      0.6
+    ],
+    "league_prior_pa": 240,
+    "update_prior_pa": 240,
+    "event_values": [
+      0,
+      0.55,
+      0.72,
+      1.01,
+      1.28,
+      1.65
+    ],
+    "defense_prior_innings": 400,
+    "defense_sd_runs_per_1000": 10
+  }
 }

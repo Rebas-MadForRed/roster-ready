@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 
 import numpy as np
 
+from roster_ready.customize.settings import eligible_positions, load_settings, resolve_settings
+
 MLB = "https://statsapi.mlb.com/api/v1/"
 POSITIONS = {"C": 2, "1B": 3, "2B": 4, "3B": 5, "SS": 6, "LF": 7, "CF": 8, "RF": 9}
 
@@ -136,7 +138,8 @@ def frv_rows(body, pos):
     return indexed, skipped
 
 
-def build_snapshot(client, team, as_of, end, positions):
+def build_snapshot(client, team, as_of, end, positions, settings=None):
+    settings = resolve_settings(settings)
     cutoff, finish = date.fromisoformat(as_of), date.fromisoformat(end)
     if finish < cutoff or cutoff > date.today():
         raise ValueError("Use a historical or current decision date and a nonempty horizon")
@@ -196,9 +199,8 @@ def build_snapshot(client, team, as_of, end, positions):
                             split["stat"].get("innings", "0.0")
                         )
         # Experience is an explicit screening heuristic, never a legal position rule.
-        eligible = sorted(p for p, n in experience.items() if n >= 9)
-        eligible = sorted(
-            set(eligible + [row["position"]["abbreviation"], "DH"]) & (set(POSITIONS) | {"DH"})
+        eligible = eligible_positions(
+            experience, row["position"]["abbreviation"], settings["eligibility"]
         )
         players.append(
             dict(
@@ -274,6 +276,8 @@ def build_snapshot(client, team, as_of, end, positions):
         end=end,
         team=team,
         player_id_namespace="MLBAM",
+        model_settings=settings["model_settings"],
+        eligibility_settings=settings["eligibility"],
         positions=positions,
         games=games,
         players=players,
@@ -286,8 +290,8 @@ def build_snapshot(client, team, as_of, end, positions):
             ),
             "Projected opponent handedness is unknown; future realized starters are not used.",
             (
-                "Eligibility uses primary position or >=9 prior innings; coach must "
-                "verify physical readiness."
+                "Eligibility uses the recorded user-selected MLB screening settings; "
+                "coach must verify physical readiness. This is not CPBL min_starts."
             ),
         ],
         sources=list(client.sources.values()),
@@ -302,10 +306,16 @@ if __name__ == "__main__":
     parser.add_argument("--positions", nargs="+", default=list(POSITIONS) + ["DH"])
     parser.add_argument("--cache", default="data/customize/cache")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--settings", type=Path, help="User-edited customize TOML settings")
     parser.add_argument("--output", default="data/customize/generated/mlb_snapshot.json")
     args = parser.parse_args()
     result = build_snapshot(
-        PublicData(args.cache, args.offline), args.team, args.as_of, args.end, args.positions
+        PublicData(args.cache, args.offline),
+        args.team,
+        args.as_of,
+        args.end,
+        args.positions,
+        load_settings(args.settings),
     )
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
