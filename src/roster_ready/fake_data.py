@@ -35,6 +35,28 @@ _PROFILES: dict[str, tuple[str, dict[str, tuple[int, int]]]] = {
 
 _SEASONS = (2025, 2026)
 
+# 求解器（#10）示範用的每場平均打席數 a；真實值由訓練期資料計算（architecture.md「目標函數」）。
+FAKE_PA_PER_GAME = 4.2
+
+# player_id -> value_per_pa（每打席得分、相對聯盟平均）。手寫的假數字，只為讓示範有取捨可看。
+_VALUE_PER_PA: dict[str, float] = {
+    "FK001": -0.010,  # 守備型捕手，打擊偏弱
+    "FK002": -0.020,
+    "FK003": 0.030,
+    "FK004": 0.005,
+    "FK005": 0.025,  # 主力游擊，缺陣時損失最大
+    "FK006": 0.015,
+    "FK007": -0.005,
+    "FK008": 0.020,
+    "FK009": 0.010,
+    "FK010": 0.018,
+    "FK011": -0.008,
+    "FK012": 0.012,  # 打擊不錯，但游擊紀錄不足門檻
+    "FK013": 0.035,  # 打擊最好，只能當 DH
+    "FK014": 0.000,  # 新人：無資料時給聯盟平均
+    "FK015": -0.012,
+}
+
 
 def fake_players() -> pd.DataFrame:
     """`players` 的最小假資料（只含 player_id、player_name）。"""
@@ -68,6 +90,11 @@ def fake_fielding() -> pd.DataFrame:
                     }
                 )
     return pd.DataFrame(rows)
+
+
+def fake_value_per_pa() -> pd.Series:
+    """`projections` 固定 Marcel 版（`draw = 0`）的 `value_per_pa` 假資料，索引為 player_id。"""
+    return pd.Series(_VALUE_PER_PA, name="value_per_pa")
 
 
 def fake_roster() -> pd.DataFrame:
