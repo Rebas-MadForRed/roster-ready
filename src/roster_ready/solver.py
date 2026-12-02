@@ -298,11 +298,17 @@ def build_scores(
         for j, pid in enumerate(order):
             d[i, j] = _finite(defense.at[pid, pos], f"{pid} {pos} 的守備分數")
 
-    batting = np.tile(a * vpa, (len(POSITIONS), 1))
-    preference = w[:, None] * d
+    with np.errstate(over="ignore", invalid="ignore"):
+        batting = np.tile(a * vpa, (len(POSITIONS), 1))
+        preference = w[:, None] * d
+        total = batting + preference
+    if not np.isfinite(total).all():
+        raise ValueError(
+            "輸入數值過大，計算後的分數溢位；請確認 a、value_per_pa、權重與守備分數的單位"
+        )
     frame = lambda values: pd.DataFrame(values, index=list(POSITIONS), columns=order)  # noqa: E731
     return Scores(
-        total=frame(batting + preference),
+        total=frame(total),
         batting=frame(batting),
         defense_preference=frame(preference),
     )
@@ -342,13 +348,16 @@ def _diagnose(feasibility: Feasibility) -> Infeasibility:
                 if k not in seen_pos:
                     seen_pos.add(k)
                     queue.append(k)
-        for group in groups:
-            if group[0] & seen_pos:
-                group[0].update(seen_pos)
-                group[1].update(seen_player)
-                break
-        else:
-            groups.append((seen_pos, seen_player))
+        # 新的樹可能同時連到好幾個既有群組，全部併成一組。既有群組的守位彼此不相交，
+        # 所以只會併到和這棵樹相交的群組，一輪就夠。
+        kept = []
+        for group_pos, group_player in groups:
+            if group_pos & seen_pos:
+                seen_pos |= group_pos
+                seen_player |= group_player
+            else:
+                kept.append((group_pos, group_player))
+        groups = [*kept, (seen_pos, seen_player)]
     for pos_idx, player_idx in groups:
         shortages.append(
             Shortage(
@@ -408,6 +417,8 @@ def solve(feasibility: Feasibility, scores: Scores, *, k: int = 1) -> SolveResul
     for name, frame in (("total", scores.total), ("batting", scores.batting)):
         if list(frame.index) != list(POSITIONS) or list(frame.columns) != feasibility.players:
             raise ValueError(f"分數 {name} 的守位或球員和可行矩陣不一致")
+    if not np.isfinite(scores.total.to_numpy(dtype=float)).all():
+        raise ValueError("分數必須全部是有限數")
 
     mask = feasibility.matrix.to_numpy()
     if (_matching(mask) < 0).any():
@@ -448,6 +459,9 @@ def solve(feasibility: Feasibility, scores: Scores, *, k: int = 1) -> SolveResul
                 continue
             push(dict(fixed_so_far), forbidden | {(i, int(cols[i]))})
             fixed_so_far[i] = int(cols[i])
+    if not lineups:
+        # 匹配已確認排得滿、分數也都有限，走到這裡代表求解器本身出錯，不可回報成「可行但沒有配置」。
+        raise RuntimeError("可行矩陣排得滿，但求解器沒有回傳配置")
     return SolveResult(feasibility, scores, tuple(lineups), None)
 
 

@@ -50,6 +50,24 @@ def brute_force(feas: sv.Feasibility, scores: sv.Scores) -> list[float]:
     return sorted(out, reverse=True)
 
 
+def all_lineups(feas: sv.Feasibility) -> set[tuple[str, ...]]:
+    """窮舉所有可行配置本身（依 C 到 DH 的球員序列），不只分數。"""
+    mask = feas.matrix.to_numpy()
+    players = feas.players
+    out: set[tuple[str, ...]] = set()
+
+    def visit(i: int, picked: tuple[str, ...]) -> None:
+        if i == len(POSITIONS):
+            out.add(picked)
+            return
+        for j in np.flatnonzero(mask[i]):
+            if players[j] not in picked:
+                visit(i + 1, (*picked, players[j]))
+
+    visit(0, ())
+    return out
+
+
 def random_problem(seed: int, n_players: int = 11, density: float = 0.3):
     rng = random.Random(seed)
     players = [f"R{j:02d}" for j in range(n_players)]
@@ -102,6 +120,35 @@ def test_k_best_lists_every_feasible_lineup_when_k_is_large():
     expected = brute_force(feas, scores)
     result = sv.solve(feas, scores, k=len(expected) + 5)
     assert [lu.score for lu in result.lineups] == pytest.approx(expected)
+    got = [tuple(lu.assignment.values()) for lu in result.lineups]
+    assert len(got) == len(set(got))
+    assert set(got) == all_lineups(feas)
+
+
+def test_k_best_enumerates_exact_lineup_sets_with_ties():
+    """同分很多時，只比分數抓不到「重複配置頂替另一套」；這裡比配置集合本身。"""
+    checked = 0
+    for seed in range(60):
+        rng = random.Random(500 + seed)
+        table = full_roster()
+        for pos in ("2B", "SS", "LF", "CF"):  # 四個變動守位
+            table.pop(f"P{POSITIONS.index(pos) + 1}")
+        for n in range(5):
+            table[f"X{n}"] = " ".join(rng.sample(["2B", "SS", "LF", "CF"], rng.randint(1, 3)))
+        vpa = {pid: rng.choice([0.0, 0.01]) for pid in table}  # 刻意製造同分
+        feas, scores = problem(table, vpa)
+        expected = all_lineups(feas)
+        result = sv.solve(feas, scores, k=200)
+        if not expected:
+            assert not result.feasible
+            continue
+        checked += 1
+        got = [tuple(lu.assignment.values()) for lu in result.lineups]
+        assert len(got) == len(set(got))
+        assert set(got) == expected
+        values = [lu.score for lu in result.lineups]
+        assert values == sorted(values, reverse=True)
+    assert checked >= 30
 
 
 def test_adding_a_player_never_lowers_the_best_score():
@@ -236,6 +283,32 @@ def test_two_positions_sharing_one_candidate():
     assert shortage.missing == 1
 
 
+def test_tree_bridging_two_shortage_groups_merges_them():
+    """Codex review #28：第三棵交錯樹同時連到兩個既有群組時，三者要併成一組。"""
+    table = {"A": "C 2B SS", "B": "1B 3B SS", "D": "LF", "E": "CF", "F": "RF", "G": "DH"}
+    table.update({"X": "", "Y": "", "Z": ""})
+    result = sv.solve(*problem(table))
+    assert result.infeasibility.shortages == (
+        sv.Shortage(sv.SHARED_SHORTAGE, ("C", "1B", "2B", "3B", "SS"), ("A", "B"), 3),
+    )
+
+
+def test_shortage_groups_never_overlap_on_random_problems():
+    for seed in range(200):
+        feas, scores = random_problem(seed, n_players=10, density=0.2)
+        result = sv.solve(feas, scores)
+        if result.feasible:
+            continue
+        seen: set[str] = set()
+        for shortage in result.infeasibility.shortages:
+            assert not seen & set(shortage.positions)
+            seen |= set(shortage.positions)
+            assert shortage.missing == len(shortage.positions) - len(shortage.candidates) > 0
+            # candidates 必須是這組守位的完整可行人選集合
+            rows = feas.matrix.loc[list(shortage.positions)]
+            assert set(rows.columns[rows.any(axis=0)]) == set(shortage.candidates)
+
+
 def test_infeasibility_lists_players_blocked_only_by_coach_threshold():
     table = full_roster(X1="SS")
     coach = eligible(table)
@@ -273,6 +346,59 @@ def test_score_inputs_are_validated(kwargs, message):
     args = {"a": 4.0, **kwargs}
     with pytest.raises(ValueError, match=message):
         sv.build_scores(list(table), dict.fromkeys(table, 0.0), args.pop("a"), **args)
+
+
+def test_overflowing_scores_are_rejected():
+    """Codex review #28：原始值有限、乘完溢位時要報錯，不可回傳「可行但沒有配置」。"""
+    table = full_roster()
+    with pytest.raises(ValueError, match="溢位"):
+        sv.build_scores(list(table), dict.fromkeys(table, 1e308), 4.2)
+
+
+@pytest.mark.parametrize("bad", [True, float("nan"), float("inf"), "0.1", None])
+@pytest.mark.parametrize("where", ["value_per_pa", "weights", "defense"])
+def test_non_numeric_or_non_finite_inputs_are_rejected(bad, where):
+    table = full_roster()
+    players = list(table)
+    vpa = dict.fromkeys(players, 0.0)
+    weights = {"SS": 0.03}
+    defense = pd.DataFrame(0.0, index=players, columns=list(FIELD_POSITIONS), dtype=object)
+    if where == "value_per_pa":
+        vpa["P1"] = bad
+    elif where == "weights":
+        weights["SS"] = bad
+    else:
+        defense.loc["P5", "SS"] = bad
+    with pytest.raises(ValueError):
+        sv.build_scores(players, vpa, 4.0, weights=weights, defense=defense)
+
+
+def test_multiple_fixed_starters():
+    table = full_roster(X1="SS 2B", X2="C 1B")
+    vpa = {**dict.fromkeys(table, 0.0), "X1": 0.05, "X2": 0.05}
+    best = sv.solve(*problem(table, vpa, fixed={"2B": "X1", "1B": "X2", "SS": "P5"})).best
+    assert (best.assignment["2B"], best.assignment["1B"], best.assignment["SS"]) == (
+        "X1",
+        "X2",
+        "P5",
+    )
+
+
+def test_fixed_at_ineligible_position_is_infeasible_not_forced():
+    table = full_roster(X1="2B")
+    feas, scores = problem(table, fixed={"SS": "X1"})
+    result = sv.solve(feas, scores)
+    assert not result.feasible
+    assert result.infeasibility.shortages[0].positions == ("SS",)
+    assert feas.reasons("X1", "SS") == [sv.ELIGIBILITY]
+
+
+def test_unknown_fixed_player_or_position_is_rejected():
+    table = full_roster()
+    with pytest.raises(ValueError, match="不在名單中"):
+        sv.build_feasibility(list(table), eligible(table), fixed={"SS": "NOPE"})
+    with pytest.raises(ValueError, match="不合法的守位"):
+        sv.build_feasibility(list(table), eligible(table), fixed={"P": "P1"})
 
 
 def test_missing_projection_is_an_error_not_zero():
