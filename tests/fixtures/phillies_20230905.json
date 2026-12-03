@@ -1,0 +1,15 @@
+{
+  "as_of": "2023-09-05", "end": "2023-09-06",
+  "game_dates": ["2023-09-05", "2023-09-06"],
+  "unavailable": ["Trea Turner"], "baseline": {"SS": "Edmundo Sosa"},
+  "prior_exposure": {"pa": 200, "innings": 400},
+  "pa_per_start": 4, "innings_per_start": 9,
+  "players": [
+    {"id": "Edmundo Sosa", "eligible": ["SS"],
+     "batting": [{"through":"2022-10-05","pa":190,"runs":-4.225575853852268}],
+     "fielding": {"SS":[{"through":"2022-10-05","innings":282.6666666667,"runs":5}]}},
+    {"id": "Rodolfo Castro", "eligible": ["SS"],
+     "batting": [{"through":"2022-10-05","pa":278,"runs":0.8832406671961883}],
+     "fielding": {"SS":[{"through":"2022-10-05","innings":155,"runs":-1}]}}
+  ]
+}

@@ -1,0 +1,23 @@
+# MLB reference assumptions only. Copy and edit; these are not CPBL policy.
+# Both MLB commands accept --settings <path>. Effective values are saved with outputs.
+[model_settings]
+season_weights = [1.0, 0.8, 0.6] # newest historical season first
+league_prior_pa = 240.0
+update_prior_pa = 240.0
+event_values = [0.0, 0.55, 0.72, 1.01, 1.28, 1.65] # other, BB/HBP, 1B, 2B, 3B, HR
+defense_prior_innings = 400.0
+defense_sd_runs_per_1000 = 10.0
+
+[eligibility]
+allow_primary_position = true # set false to require observed innings even at primary position
+dh_all_fielders = true
+
+[eligibility.min_innings]
+C = 9.0
+1B = 9.0
+2B = 9.0
+3B = 9.0
+SS = 9.0
+LF = 9.0
+CF = 9.0
+RF = 9.0

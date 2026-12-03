@@ -1,0 +1,11 @@
+{
+  "name": "Example catcher absence",
+  "baseline": {
+    "C": "reserve",
+    "DH": "hitter"
+  },
+  "unavailable": [
+    "original"
+  ],
+  "game_limit": 1
+}

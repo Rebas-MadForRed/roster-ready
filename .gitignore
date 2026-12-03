@@ -27,6 +27,11 @@ dist/
 /artifacts/*
 !/artifacts/.gitkeep
 /reports/generated/
+/data/customize/cache/
+/data/customize/generated/
+/data/customize/input/
+/data/cpbl/raw/
+/data/cpbl/processed/
 *.sqlite
 *.sqlite3
 *.db
