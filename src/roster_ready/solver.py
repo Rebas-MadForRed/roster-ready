@@ -21,10 +21,12 @@
   可能差幾個 ulp。比較時沿用 architecture.md 翻轉區間的 τ（`TOLERANCE`，每場 1e-9 分），
   分差在 τ 以內視為同分。
 - 每個配對的分數限制在 ±`MAX_ABS_SCORE`（每場 10 分）以內；真實值遠小於此（例如 4.2 × 0.05 ≈
-  0.2）。超出範圍多半是單位錯誤（例如把每 600 打席得分當成每打席），直接報錯。在這個範圍內，
-  九席總分的浮點誤差約為 15 × 10 × 2⁻⁵² 的量級（約 1e-13），遠小於 τ，因此以下兩項保證成立：
-  名單的代表排法和該名單真正的最高分排法最多差 τ；列表分數在 τ 內非遞增。範圍外不做這兩項保證，
-  所以不接受範圍外的輸入。
+  0.2）。超出範圍多半是單位錯誤（例如把每 600 打席得分當成每打席），直接報錯。所有分數表在
+  求解前都轉成 float64 並重新檢查（見 `_normalize`）。
+- 在這個範圍內，名單的代表排法和該名單真正的最高分排法相差不超過 τ，列表分數在 τ 內非遞增。
+  這不是嚴格證明：九席總分的加總誤差約為 15 × 10 × 2⁻⁵² ≈ 3e-14 的量級，LSA 內部的 reduced
+  cost、potential 運算也只多出同量級的誤差，和 τ 相差約四個數量級；並以接近上限、刻意製造大量
+  抵銷與近似同分的窮舉測試支持。範圍外的輸入不接受。
 - 搜尋依各子問題回報的浮點分數排序，完全相等才依產生順序。結果不做事後排序，所以 `solve(k=j)`
   一定是 `solve(k=K)`（j < K）的前綴，最佳配置不隨 k 改變。
 """
@@ -56,8 +58,11 @@ REASONS: tuple[str, ...] = (ELIGIBILITY, AVAILABILITY, FIXED, MIN_STARTS)
 
 # 分差在此以內視為同分（每場得分），與 architecture.md 翻轉區間的 τ 預設相同。
 TOLERANCE = 1e-9
-# 每個配對分數的絕對值上限（每場得分）。保證浮點誤差遠小於 TOLERANCE，也用來抓單位錯誤。
+# 每個配對分數的絕對值上限（每場得分）。讓浮點誤差遠小於 TOLERANCE，也用來抓單位錯誤。
 MAX_ABS_SCORE = 10.0
+# 打擊與守備偏好兩個分量各自的絕對值上限。分量可以超過 MAX_ABS_SCORE 而相加後落在範圍內，
+# 這裡只防加總溢位和明顯的單位錯誤。
+MAX_ABS_COMPONENT = 1_000.0
 
 # 無解類型
 NO_CANDIDATE = "no_candidate"  # 該守位沒有任何可行人選
@@ -455,14 +460,40 @@ def _check_range(total: np.ndarray) -> None:
         )
 
 
-def _check_inputs(feasibility: Feasibility, scores: Scores) -> None:
-    for name, frame in (("total", scores.total), ("batting", scores.batting)):
+def _normalize(feasibility: Feasibility, scores: Scores) -> Scores:
+    """檢查 `Scores` 的三張表，回傳轉成 float64 的副本，之後的計算一律用這份。
+
+    `Scores` 也可能不是由 `build_scores` 產生，所以這裡把所有假設重新驗一次：三張表的守位與
+    球員順序都和可行矩陣一致；都是有限的實數（不接受 bool，整數會先轉成 float64，避免無號整數
+    取負時溢位）；分量的絕對值不超過 `MAX_ABS_COMPONENT`，加總不會溢位；`total` 在
+    ±`MAX_ABS_SCORE` 以內，且等於兩個分量相加（容差 τ）。
+    """
+    tables = {}
+    for name in ("total", "batting", "defense_preference"):
+        frame = getattr(scores, name)
         if list(frame.index) != list(POSITIONS) or list(frame.columns) != feasibility.players:
-            raise ValueError(f"分數 {name} 的守位或球員和可行矩陣不一致")
-    total = scores.total.to_numpy(dtype=float)
-    if not np.isfinite(total).all():
-        raise ValueError("分數必須全部是有限數")
-    _check_range(total)
+            raise ValueError(f"分數 {name} 的守位或球員順序和可行矩陣不一致")
+        if any(pd.api.types.is_bool_dtype(t) for t in frame.dtypes):
+            raise ValueError(f"分數 {name} 不可為布林值")
+        try:
+            values = frame.to_numpy(dtype=np.float64)
+        except (TypeError, ValueError) as err:
+            raise ValueError(f"分數 {name} 必須是數字") from err
+        if not np.isfinite(values).all():
+            raise ValueError(f"分數 {name} 必須全部是有限數")
+        tables[name] = values
+    for name in ("batting", "defense_preference"):
+        worst = float(np.abs(tables[name]).max())
+        if worst > MAX_ABS_COMPONENT:
+            raise ValueError(
+                f"分數 {name} 的絕對值最大為 {worst:g}，超過 {MAX_ABS_COMPONENT:g} 的上限"
+            )
+    _check_range(tables["total"])
+    mismatch = np.abs(tables["total"] - (tables["batting"] + tables["defense_preference"]))
+    if float(mismatch.max()) > TOLERANCE:
+        raise ValueError("分數 total 必須等於 batting + defense_preference")
+    frame = lambda values: pd.DataFrame(values, index=list(POSITIONS), columns=feasibility.players)  # noqa: E731
+    return Scores(*(frame(tables[n]) for n in ("total", "batting", "defense_preference")))
 
 
 def _check_k(k: int, name: str = "k") -> None:
@@ -519,7 +550,7 @@ def solve(
     """
     _check_k(k)
     _check_k(max_searched, "max_searched")
-    _check_inputs(feasibility, scores)
+    scores = _normalize(feasibility, scores)
     mask = feasibility.matrix.to_numpy()
     if (_matching(mask) < 0).any():
         return SolveResult(feasibility, scores, (), _diagnose(feasibility), k=k)
@@ -554,7 +585,7 @@ def arrangements(
     選出的排法相同（兩者在不同的子問題上求解），呈現時以 `solve` 的排法為準，其餘列為「其他排法」。
     """
     _check_k(k)
-    _check_inputs(feasibility, scores)
+    scores = _normalize(feasibility, scores)
     players = set(players)
     if len(players) != len(POSITIONS):
         raise ValueError(f"上場名單必須剛好 {len(POSITIONS)} 人，收到 {len(players)} 人")

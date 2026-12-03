@@ -357,6 +357,102 @@ def test_tau_guarantees_hold_near_the_score_limit():
             assert close(got[0].score, groups[lu.players])
 
 
+def two_way_problem():
+    """P1、P2 都能守 C、1B；P2 守 1B 守備分數最高。"""
+    table = full_roster()
+    table.update(P1="C 1B", P2="C 1B")
+    defense = pd.DataFrame(0.0, index=list(table), columns=list(FIELD_POSITIONS))
+    defense.loc[["P1", "P2"], ["C", "1B"]] = [[0, 1], [1, 1]]
+    return problem(table, weights={"C": 1, "1B": 1}, defense=defense)
+
+
+def test_unsigned_integer_scores_are_converted_before_negation():
+    """Codex review #28（9721aea）：uint8 的 1 取負變 255，會選錯配置。"""
+    feas, scores = two_way_problem()
+    as_uint = sv.Scores(
+        *(x.astype("uint8") for x in (scores.total, scores.batting, scores.defense_preference))
+    )
+    groups = best_by_roster(enumerate_lineups(feas, scores))
+    result = sv.solve(feas, as_uint)
+    assert result.best.score == groups[result.best.players] == 2.0
+    assert result.scores.total.dtypes.eq(np.float64).all()
+    assert [lu.score for lu in sv.arrangements(feas, as_uint, result.best.players, k=2)] == [
+        2.0,
+        1.0,
+    ]
+
+
+@pytest.mark.parametrize("name", ["total", "batting", "defense_preference"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_non_finite_values_in_any_score_table_are_rejected(name, bad):
+    feas, scores = problem(full_roster())
+    tables = {n: getattr(scores, n).copy() for n in ("total", "batting", "defense_preference")}
+    tables[name].iloc[0, 0] = bad
+    with pytest.raises(ValueError, match="有限數"):
+        sv.solve(feas, sv.Scores(**tables))
+
+
+def test_component_overflow_and_mismatch_are_rejected():
+    feas, scores = problem(full_roster())
+    zero = scores.total * 0
+    huge = sv.Scores(zero, zero + 1e308, zero - 1e308)  # total = 0，但分量加總會溢位
+    with pytest.raises(ValueError, match="上限"):
+        sv.solve(feas, huge)
+    mismatch = sv.Scores(zero + 1.0, zero, zero)  # total ≠ batting + defense_preference
+    with pytest.raises(ValueError, match="必須等於"):
+        sv.solve(feas, mismatch)
+    with pytest.raises(ValueError, match="布林"):
+        sv.solve(feas, sv.Scores(zero.astype(bool), zero, zero))
+
+
+def test_misordered_score_tables_are_rejected():
+    feas, scores = problem(full_roster())
+    reordered = scores.defense_preference[list(reversed(scores.defense_preference.columns))]
+    with pytest.raises(ValueError, match="順序"):
+        sv.solve(feas, sv.Scores(scores.total, scores.batting, reordered))
+    with pytest.raises(ValueError, match="順序"):
+        sv.arrangements(feas, sv.Scores(scores.total, scores.batting, reordered), feas.players[:9])
+
+
+def test_score_limit_is_inclusive():
+    feas, scores = problem(full_roster())
+    zero = scores.total * 0
+    edge = zero.copy()
+    edge.iloc[0, 0] = sv.MAX_ABS_SCORE
+    assert sv.solve(feas, sv.Scores(edge, edge, zero)).feasible
+    edge.iloc[0, 0] = np.nextafter(sv.MAX_ABS_SCORE, np.inf)
+    with pytest.raises(ValueError, match="上限"):
+        sv.solve(feas, sv.Scores(edge, edge, zero))
+
+
+def test_tau_guarantees_with_dense_cancellation_near_the_limit():
+    """六個守位由六人互換（720 種排法）；分數取接近 ±10 的離散值再加 ulp 擾動。
+
+    刻意製造大量抵銷與近似同分，和窮舉比對 τ 保證。
+    """
+    shared = ["C", "1B", "2B", "3B", "SS", "LF"]
+    for seed in range(30):
+        rng = random.Random(7000 + seed)
+        table = full_roster()
+        for i in range(1, 7):
+            table[f"P{i}"] = " ".join(shared)
+        table["X1"] = " ".join(rng.sample(shared, 3))
+        players = list(table)
+        defense = pd.DataFrame(0.0, index=players, columns=list(FIELD_POSITIONS))
+        for pid in players:
+            for pos in shared:
+                value = rng.choice([-9.5, -4.75, 0.0, 4.75, 9.5])
+                defense.at[pid, pos] = value + rng.choice([-1, 0, 1]) * 2e-15
+        feas, scores = problem(table, a=1.0, weights=dict.fromkeys(shared, 1.0), defense=defense)
+        groups = best_by_roster(enumerate_lineups(feas, scores))
+        result = sv.solve(feas, scores, k=3)
+        check_roster_list(result, groups, 3)
+        for lu in result.lineups:
+            got = sv.arrangements(feas, scores, lu.players, k=1000)
+            assert nonincreasing([x.score for x in got])
+            assert close(got[0].score, groups[lu.players])
+
+
 def lineup_with_score(score: float) -> sv.Lineup:
     return sv.Lineup(dict(zip(POSITIONS, "ABCDEFGHI", strict=True)), score, score, 0.0)
 
@@ -365,18 +461,18 @@ def lineup_with_score(score: float) -> sv.Lineup:
     ("delta", "expected"),
     [
         (0.0, "同分"),
-        (TAU / 2, "同分"),
-        (-TAU / 2, "同分"),
-        (2e-9, "少 0.0000"),
-        (-2e-9, "多 0.0000"),
+        (TAU, "同分"),
+        (-TAU, "同分"),
+        (np.nextafter(TAU, 1.0), "少 0.0000"),
+        (-np.nextafter(TAU, 1.0), "多 0.0000"),
         (-2.0, "多 2.0000"),
         (0.0126, "少 0.0126"),
     ],
 )
 def test_gap_note_uses_absolute_tolerance(delta, expected):
-    """Codex review #28（bc86d98）：超過 τ 的反向差距不可標成「同分」。"""
-    best = lineup_with_score(0.5)
-    assert sv._gap_note(best, lineup_with_score(0.5 - delta)) == expected
+    """Codex review #28（bc86d98）：超過 τ 的反向差距不可標成「同分」。以 0 為基準避開表示誤差。"""
+    best = lineup_with_score(0.0)
+    assert sv._gap_note(best, lineup_with_score(-delta)) == expected
 
 
 def test_search_cap_boundaries():
