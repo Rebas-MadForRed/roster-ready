@@ -12,11 +12,10 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
-import altair as alt
 import pandas as pd
 import streamlit as st
 
-from roster_ready import coach, reinforcement, scenario
+from roster_ready import charts, coach, reinforcement, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import (
     BELOW_THRESHOLD,
@@ -454,68 +453,10 @@ def flip_section(report: scenario.Report) -> None:
         st.warning(
             f"{pos} 的推薦會在權重 {flips} 改變；目前設定為 {current:g}。", icon=ICON_WARNING
         )
-    st.altair_chart(flip_timeline(result, pos, names, marks, current), width="stretch")
+    st.altair_chart(charts.flip_timeline(result, pos, names, marks, current), width="stretch")
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     for p in result.point_ties:
         st.caption(f"權重 {p.w:.4f} 這一點：{names[p.lineup.assignment[pos]]} 同分。")
-
-
-def flip_timeline(result, pos: str, names: dict[str, str], marks: dict[float, str], current: float):
-    """翻轉時間軸：各區段的推薦人選（深淺交替，不代表好壞）、等級刻度、目前設定。"""
-    segs = pd.DataFrame(
-        {
-            "start": [s.start for s in result.segments],
-            "end": [s.end for s in result.segments],
-            "who": [names[s.lineup.assignment[pos]] for s in result.segments],
-            "band": [i % 2 for i in range(len(result.segments))],
-        }
-    )
-    segs["mid"] = (segs["start"] + segs["end"]) / 2
-    domain = alt.Scale(domain=[result.segments[0].start, result.segments[-1].end], nice=False)
-    x = alt.X("start:Q", title=None, axis=None, scale=domain)
-    bars = (
-        alt.Chart(segs)
-        .mark_bar(height=44, stroke="#ffffff", strokeWidth=1)
-        .encode(
-            x=x,
-            x2="end:Q",
-            color=alt.Color("band:N", scale=alt.Scale(range=["#d7e6fa", "#ffffff"]), legend=None),
-            tooltip=[alt.Tooltip("who:N", title=f"{pos} 推薦")],
-        )
-    )
-    labels = (
-        alt.Chart(segs)
-        .mark_text(fontSize=14, fontWeight=600, color="#1d1d1f")
-        .encode(x=alt.X("mid:Q", axis=None), text="who:N")
-    )
-    ticks = pd.DataFrame({"w": list(marks), "label": [f"{lab} {w:g}" for w, lab in marks.items()]})
-    rules = (
-        alt.Chart(ticks)
-        .mark_rule(strokeDash=[3, 3], color="#8e8e93")
-        .encode(x=alt.X("w:Q", axis=None))
-    )
-    tick_text = alt.layer(
-        *(
-            alt.Chart(ticks)
-            .transform_filter(f"datum.w {op} 0")
-            .mark_text(dy=40, fontSize=12, color="#636366", align=align)
-            .encode(x=alt.X("w:Q", axis=None), text="label:N")
-            for op, align in (("==", "left"), (">", "center"))
-        )
-    )
-    now = pd.DataFrame({"w": [current], "label": ["目前"]})
-    now_rule = alt.Chart(now).mark_rule(color="#0071e3", strokeWidth=2).encode(x="w:Q")
-    now_text = (
-        alt.Chart(now)
-        .mark_text(dy=-34, fontSize=12, fontWeight=700, color="#0058b9")
-        .encode(x="w:Q", text="label:N")
-    )
-    return (
-        alt.layer(bars, labels, rules, tick_text, now_rule, now_text)
-        .properties(height=110)
-        .configure_view(stroke=None)
-        .configure(background="transparent")
-    )
 
 
 # --- 補強比較 ---

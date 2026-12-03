@@ -1,5 +1,6 @@
 """補強比較（缺陣後逐一加入候選人）。"""
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -215,6 +216,28 @@ def app() -> AppTest:
 
 def comparison_table(at: AppTest) -> pd.DataFrame:
     return next(df.value for df in at.dataframe if "相較不補強" in df.value.columns)
+
+
+def comparison_element(at: AppTest):
+    return next(df for df in at.dataframe if "相較不補強" in df.value.columns)
+
+
+NUMBER_COLUMNS = ("進攻（每場）", "相較不補強", "距健康基準", "守備偏好分")
+
+
+def test_app_best_row_tint_and_number_format():
+    """加權模式：排第一的列（★）整列淺灰底；純打擊模式不標。數字欄維持 +0.000 格式。"""
+    at = app().run()
+    el = comparison_element(at)
+    styles = el.proto.arrow_data.styler.styles
+    assert "#f2f2f7" in styles
+    assert "_row1_col0" in styles and "_row2_" not in styles and "_row0_" not in styles
+    columns = json.loads(el.proto.columns)
+    assert all(columns[c]["type_config"]["format"] == "%+.3f" for c in NUMBER_COLUMNS)
+    assert all(pd.api.types.is_float_dtype(el.value[c]) for c in NUMBER_COLUMNS)
+
+    at.segmented_control(key="reinforce_mode").set_value("純打擊").run()
+    assert "#f2f2f7" not in comparison_element(at).proto.arrow_data.styler.styles
 
 
 def test_app_reinforcement_tab_ranks_and_tags(inputs, scale):

@@ -216,11 +216,15 @@ h3 {
 }
 @media (prefers-reduced-motion: reduce) {
   [data-testid="stButtonGroup"] button,
-  [data-testid="stTabs"] [data-testid="stTab"] {
+  [data-testid="stTabs"] [data-testid="stTab"],
+  [data-testid="stBaseButton-primary"],
+  [data-testid="stBaseButton-secondary"] {
     transition: none;
   }
   [data-testid="stButtonGroup"] button:active,
-  [data-testid="stTabs"] [data-testid="stTab"]:active {
+  [data-testid="stTabs"] [data-testid="stTab"]:active,
+  [data-testid="stBaseButton-primary"]:active,
+  [data-testid="stBaseButton-secondary"]:active {
     transform: none;
   }
 }
@@ -302,26 +306,26 @@ h3 {
 }
 
 /* 移防鏈：iOS 群組列表 */
-[class*="st-key-"][class*="moves"] {
+:is(.st-key-moves, .st-key-detail_moves) {
   background: var(--rr-card);
   border-radius: 14px;
   box-shadow: var(--rr-shadow-hairline);
   padding: 0.25rem 1rem;
 }
-[class*="st-key-"][class*="moves"] ul {
+:is(.st-key-moves, .st-key-detail_moves) ul {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-[class*="st-key-"][class*="moves"] li {
+:is(.st-key-moves, .st-key-detail_moves) li {
   margin: 0;
   padding: 0.75rem 0;
   border-bottom: 0.5px solid var(--rr-line);
 }
-[class*="st-key-"][class*="moves"] li:last-child {
+:is(.st-key-moves, .st-key-detail_moves) li:last-child {
   border-bottom: 0;
 }
-[class*="st-key-"][class*="moves"] p {
+:is(.st-key-moves, .st-key-detail_moves) p {
   margin: 0.5rem 0;
 }
 
