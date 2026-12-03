@@ -460,12 +460,22 @@ def _check_range(total: np.ndarray) -> None:
         )
 
 
+def _is_real_dtype(dtype: object) -> bool:
+    types = pd.api.types
+    return (
+        types.is_numeric_dtype(dtype)
+        and not types.is_bool_dtype(dtype)
+        and not types.is_complex_dtype(dtype)
+    )
+
+
 def _normalize(feasibility: Feasibility, scores: Scores) -> Scores:
     """檢查 `Scores` 的三張表，回傳轉成 float64 的副本，之後的計算一律用這份。
 
     `Scores` 也可能不是由 `build_scores` 產生，所以這裡把所有假設重新驗一次：三張表的守位與
-    球員順序都和可行矩陣一致；都是有限的實數（不接受 bool，整數會先轉成 float64，避免無號整數
-    取負時溢位）；分量的絕對值不超過 `MAX_ABS_COMPONENT`，加總不會溢位；`total` 在
+    球員順序都和可行矩陣一致；欄位型別必須是整數或浮點（不接受 bool、complex、object，避免
+    True 或數字字串被默默轉成數字、虛部被丟掉）；轉成 float64 後都是有限數（避免無號整數取負時
+    溢位）；分量的絕對值不超過 `MAX_ABS_COMPONENT`，加總不會溢位；`total` 在
     ±`MAX_ABS_SCORE` 以內，且等於兩個分量相加（容差 τ）。
     """
     tables = {}
@@ -473,8 +483,9 @@ def _normalize(feasibility: Feasibility, scores: Scores) -> Scores:
         frame = getattr(scores, name)
         if list(frame.index) != list(POSITIONS) or list(frame.columns) != feasibility.players:
             raise ValueError(f"分數 {name} 的守位或球員順序和可行矩陣不一致")
-        if any(pd.api.types.is_bool_dtype(t) for t in frame.dtypes):
-            raise ValueError(f"分數 {name} 不可為布林值")
+        if not all(_is_real_dtype(t) for t in frame.dtypes):
+            kinds = sorted({str(t) for t in frame.dtypes if not _is_real_dtype(t)})
+            raise ValueError(f"分數 {name} 必須是實數型別（整數或浮點），不接受 {kinds}")
         try:
             values = frame.to_numpy(dtype=np.float64)
         except (TypeError, ValueError) as err:

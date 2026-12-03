@@ -401,8 +401,49 @@ def test_component_overflow_and_mismatch_are_rejected():
     mismatch = sv.Scores(zero + 1.0, zero, zero)  # total ≠ batting + defense_preference
     with pytest.raises(ValueError, match="必須等於"):
         sv.solve(feas, mismatch)
-    with pytest.raises(ValueError, match="布林"):
+    with pytest.raises(ValueError, match="實數型別"):
         sv.solve(feas, sv.Scores(zero.astype(bool), zero, zero))
+
+
+def with_object_cell(frame: pd.DataFrame, value: object) -> pd.DataFrame:
+    out = frame.astype(object)
+    out.iloc[0, 0] = value
+    return out
+
+
+@pytest.mark.parametrize("name", ["total", "batting", "defense_preference"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda z: z.astype(complex), id="complex"),
+        pytest.param(lambda z: with_object_cell(z, True), id="object-bool"),
+        pytest.param(lambda z: with_object_cell(z, "1"), id="object-str"),
+        pytest.param(lambda z: z.astype(bool), id="bool"),
+    ],
+)
+def test_non_real_dtypes_are_rejected_not_coerced(name, make):
+    """Codex review #28（7a756fe）：complex 的虛部、object 欄的 True 或 "1" 不可被默默轉成數字。"""
+    feas, scores = problem(full_roster())
+    zero = scores.total * 0
+    tables = {n: zero.copy() for n in ("total", "batting", "defense_preference")}
+    tables[name] = make(zero)
+    for call in (
+        lambda sc: sv.solve(feas, sc),
+        lambda sc: sv.arrangements(feas, sc, feas.players[:9]),
+    ):
+        with pytest.raises(ValueError, match="實數型別"):
+            call(sv.Scores(**tables))
+
+
+def test_nullable_numeric_dtypes_are_accepted_without_missing_values():
+    feas, scores = problem(full_roster())
+    zero = scores.total * 0
+    as_int = zero.astype("Int64")
+    assert sv.solve(feas, sv.Scores(as_int, as_int, zero.astype("Float64"))).feasible
+    with_na = as_int.copy()
+    with_na.iloc[0, 0] = pd.NA
+    with pytest.raises(ValueError):
+        sv.solve(feas, sv.Scores(with_na, as_int, zero))
 
 
 def test_misordered_score_tables_are_rejected():
