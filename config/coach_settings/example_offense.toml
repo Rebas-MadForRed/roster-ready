@@ -1,0 +1,19 @@
+# 教練設定範例（資料交接約定 3.8）。畫面標示「範例」，不是建議值。
+setting_id = "example_offense"
+is_example = true
+note = "範例（B 線依資料交接約定 3.8）：所有守位重打擊，等同純打擊；不設門檻"
+
+# 每個守位：offense（重打擊）、balanced（平衡）、defense（重守備）。DH 沒有守備，不設定。
+[level]
+C = "offense"
+1B = "offense"
+2B = "offense"
+3B = "offense"
+SS = "offense"
+LF = "offense"
+CF = "offense"
+RF = "offense"
+
+# 先發場次門檻 min_starts（D11）：硬限制，與紀錄資格分開顯示。省略的守位不設門檻。
+# 造成無解時照樣回報，不自動放寬。
+[min_starts]

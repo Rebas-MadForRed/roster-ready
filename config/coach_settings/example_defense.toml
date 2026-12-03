@@ -1,0 +1,20 @@
+# 教練設定範例（資料交接約定 3.8）。畫面標示「範例」，不是建議值。
+setting_id = "example_defense"
+is_example = true
+note = "範例（B 線依資料交接約定 3.8）：捕手、游擊、二壘、中外重守備，三壘、右外平衡；捕手先發至少 10 場"
+
+# 每個守位：offense（重打擊）、balanced（平衡）、defense（重守備）。DH 沒有守備，不設定。
+[level]
+C = "defense"
+1B = "offense"
+2B = "defense"
+3B = "balanced"
+SS = "defense"
+LF = "offense"
+CF = "defense"
+RF = "balanced"
+
+# 先發場次門檻 min_starts（D11）：硬限制，與紀錄資格分開顯示。省略的守位不設門檻。
+# 造成無解時照樣回報，不自動放寬。
+[min_starts]
+C = 10

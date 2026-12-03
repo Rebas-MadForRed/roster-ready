@@ -58,6 +58,38 @@ _VALUE_PER_PA: dict[str, float] = {
 }
 
 
+# (player_id, position) -> 第一層守備信任分數（標準化，#21 完成前的假數字）。沒列出的配對給 0：
+# 資料交接約定以 0 作平均代理並標示缺資料，不因此取得資格（資格另由可行矩陣決定）。
+_DEFENSE: dict[tuple[str, str], float] = {
+    ("FK001", "C"): 1.5,  # 守備型捕手
+    ("FK002", "C"): -0.5,
+    ("FK003", "1B"): 0.5,
+    ("FK004", "2B"): 0.5,
+    ("FK004", "SS"): -0.5,  # 二壘手偶爾守游擊，信任度低
+    ("FK005", "SS"): 1.2,
+    ("FK006", "3B"): 0.8,
+    ("FK007", "2B"): 0.0,
+    ("FK007", "3B"): -0.3,
+    ("FK007", "SS"): 0.6,  # 工具人游擊經驗比 FK004 多
+    ("FK008", "LF"): 0.3,
+    ("FK009", "CF"): 1.4,
+    ("FK010", "RF"): 0.7,
+    ("FK011", "CF"): -0.6,
+    ("FK012", "3B"): -0.4,
+    ("FK015", "2B"): 2.0,  # 守備型內野替補：重視二壘守備時會連鎖移防（#22 示範）
+}
+
+
+def fake_defense() -> pd.DataFrame:
+    """`defense_scores` 的假資料：球員 × 八守位的守備信任分數，沒有紀錄為 0。"""
+    from roster_ready.eligibility import FIELD_POSITIONS
+
+    table = pd.DataFrame(0.0, index=list(_PROFILES), columns=list(FIELD_POSITIONS))
+    for (pid, pos), value in _DEFENSE.items():
+        table.at[pid, pos] = value
+    return table
+
+
 def fake_players() -> pd.DataFrame:
     """`players` 的最小假資料（只含 player_id、player_name）。"""
     return pd.DataFrame(
