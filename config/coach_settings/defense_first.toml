@@ -1,0 +1,19 @@
+# 教練設定範例：所有守位「重守備」。畫面標示「範例」，不是建議值（architecture.md「教練設定」）。
+setting_id = "defense_first"
+is_example = true
+note = "範例：八個守位都選重守備，未設先發場次門檻"
+
+# 每個守位：batting（重打擊）、balanced（平衡）、defense（重守備）。DH 沒有守備，不設定。
+[level]
+C = "defense"
+1B = "defense"
+2B = "defense"
+3B = "defense"
+SS = "defense"
+LF = "defense"
+CF = "defense"
+RF = "defense"
+
+# 先發場次門檻 min_starts（D11）：硬限制，與紀錄資格分開顯示。省略的守位不設門檻。
+# 例：SS = 10 表示累計游擊先發未滿 10 場者不排游擊；造成無解時照樣回報，不自動放寬。
+[min_starts]
