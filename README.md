@@ -23,6 +23,12 @@ uv run python -c "import roster_ready; from importlib.metadata import version; p
 uv build
 ```
 
+啟動介面（目前使用假資料，畫面會標示）：
+
+```bash
+uv run streamlit run src/roster_ready/app.py
+```
+
 Python 固定使用 3.12；`uv.lock` 納入版本控制，新增套件一律用 `uv add` 以更新鎖檔。
 
 | 用途 | 套件 |
