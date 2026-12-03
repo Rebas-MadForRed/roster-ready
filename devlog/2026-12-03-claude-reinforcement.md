@@ -1,7 +1,7 @@
 # 2026-12-03 補強比較畫面
 
 - 作者：Claude Code
-- Branch／PR：`claude/reinforcement`／PR 編號見 GitHub（沒有對應 issue，屬 roadmap 11/28–12/04「缺陣及補強整合」）
+- Branch／PR：`claude/reinforcement`／#31（沒有對應 issue，屬 roadmap 11/28–12/04「缺陣及補強整合」）
 - Roadmap 階段：11/28–12/04
 
 ## 做了什麼
