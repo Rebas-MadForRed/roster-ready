@@ -32,40 +32,50 @@ def problem(table, vpa=None, *, a=4.0, weights=None, defense=None, **feas_kwargs
     return feas, scores
 
 
-def brute_force(feas: sv.Feasibility, scores: sv.Scores) -> list[float]:
-    """窮舉所有可行配置的分數，由高到低。"""
+def enumerate_lineups(feas: sv.Feasibility, scores: sv.Scores) -> dict[tuple[str, ...], float]:
+    """窮舉所有可行配置（依 C 到 DH 的球員序列）及其分數。"""
     mask = feas.matrix.to_numpy()
     total = scores.total.to_numpy()
-    out: list[float] = []
-
-    def visit(i: int, used: frozenset[int], picked: list[float]) -> None:
-        if i == len(POSITIONS):
-            out.append(math.fsum(picked))
-            return
-        for j in np.flatnonzero(mask[i]):
-            if j not in used:
-                visit(i + 1, used | {int(j)}, [*picked, total[i, j]])
-
-    visit(0, frozenset(), [])
-    return sorted(out, reverse=True)
-
-
-def all_lineups(feas: sv.Feasibility) -> set[tuple[str, ...]]:
-    """窮舉所有可行配置本身（依 C 到 DH 的球員序列），不只分數。"""
-    mask = feas.matrix.to_numpy()
     players = feas.players
-    out: set[tuple[str, ...]] = set()
+    out: dict[tuple[str, ...], float] = {}
 
-    def visit(i: int, picked: tuple[str, ...]) -> None:
+    def visit(i: int, picked: tuple[int, ...]) -> None:
         if i == len(POSITIONS):
-            out.add(picked)
+            key = tuple(players[j] for j in picked)
+            out[key] = math.fsum(total[r, j] for r, j in enumerate(picked))
             return
         for j in np.flatnonzero(mask[i]):
-            if players[j] not in picked:
-                visit(i + 1, (*picked, players[j]))
+            if j not in picked:
+                visit(i + 1, (*picked, int(j)))
 
     visit(0, ())
     return out
+
+
+def best_by_roster(lineups: dict[tuple[str, ...], float]) -> dict[frozenset[str], float]:
+    """依上場九人分組，取每組最高分（選項 C 的名單分數 F(S)）。"""
+    out: dict[frozenset[str], float] = {}
+    for assignment, score in lineups.items():
+        key = frozenset(assignment)
+        out[key] = max(out.get(key, -math.inf), score)
+    return out
+
+
+def check_roster_list(result: sv.SolveResult, groups: dict[frozenset[str], float], k: int) -> None:
+    """名單列表須和窮舉一致：名單不重複、分數 = 該名單最高分、非遞增、前 k 名正確（含邊界同分）。"""
+    rosters = [lu.players for lu in result.lineups]
+    assert len(rosters) == len(set(rosters))
+    for lu in result.lineups:
+        assert lu.score == pytest.approx(groups[lu.players], abs=1e-12)
+        assert len(lu.players) == 9
+        for pos, pid in lu.assignment.items():
+            assert result.feasibility.matrix.at[pos, pid]
+    values = [lu.score for lu in result.lineups]
+    assert values == sorted(values, reverse=True)
+    expected = sorted(groups.values(), reverse=True)[:k]
+    assert values == pytest.approx(expected, abs=1e-12)
+    if len(groups) <= k:
+        assert set(rosters) == set(groups)
 
 
 def random_problem(seed: int, n_players: int = 11, density: float = 0.3):
@@ -103,52 +113,148 @@ def test_matches_brute_force_on_random_problems():
     checked = 0
     for seed in range(80):
         feas, scores = random_problem(seed)
-        expected = brute_force(feas, scores)
+        groups = best_by_roster(enumerate_lineups(feas, scores))
         result = sv.solve(feas, scores, k=5)
-        if not expected:
+        if not groups:
             assert not result.feasible
             continue
         checked += 1
-        got = [lineup.score for lineup in result.lineups]
-        assert got == pytest.approx(expected[:5], abs=1e-12)
-        assert len({tuple(lu.assignment.items()) for lu in result.lineups}) == len(result.lineups)
+        assert result.complete
+        check_roster_list(result, groups, 5)
     assert checked >= 20
 
 
-def test_k_best_lists_every_feasible_lineup_when_k_is_large():
+def test_large_k_lists_every_roster_once():
     feas, scores = problem(full_roster(X1="C 1B", X2="SS 2B"), {"X1": 0.01, "X2": 0.02})
-    expected = brute_force(feas, scores)
-    result = sv.solve(feas, scores, k=len(expected) + 5)
-    assert [lu.score for lu in result.lineups] == pytest.approx(expected)
-    got = [tuple(lu.assignment.values()) for lu in result.lineups]
-    assert len(got) == len(set(got))
-    assert set(got) == all_lineups(feas)
+    groups = best_by_roster(enumerate_lineups(feas, scores))
+    result = sv.solve(feas, scores, k=len(groups) + 5)
+    assert result.complete
+    check_roster_list(result, groups, len(groups) + 5)
 
 
-def test_k_best_enumerates_exact_lineup_sets_with_ties():
-    """同分很多時，只比分數抓不到「重複配置頂替另一套」；這裡比配置集合本身。"""
+def tie_heavy_problem(seed: int, weights: bool = False):
+    """四個變動守位、五位多守位候選人，分數刻意只有兩種值以製造大量同分。"""
+    rng = random.Random(500 + seed)
+    table = full_roster()
+    for pos in ("2B", "SS", "LF", "CF"):
+        table.pop(f"P{POSITIONS.index(pos) + 1}")
+    for n in range(5):
+        table[f"X{n}"] = " ".join(rng.sample(["2B", "SS", "LF", "CF"], rng.randint(1, 3)))
+    vpa = {pid: rng.choice([0.0, 0.01]) for pid in table}
+    if not weights:
+        return problem(table, vpa)
+    defense = pd.DataFrame(
+        {pos: [rng.choice([0.0, 1.0]) for _ in table] for pos in FIELD_POSITIONS}, index=list(table)
+    )
+    return problem(table, vpa, weights={"SS": 0.03, "CF": 0.03}, defense=defense)
+
+
+@pytest.mark.parametrize("weights", [False, True])
+def test_roster_list_with_heavy_ties(weights):
     checked = 0
     for seed in range(60):
-        rng = random.Random(500 + seed)
-        table = full_roster()
-        for pos in ("2B", "SS", "LF", "CF"):  # 四個變動守位
-            table.pop(f"P{POSITIONS.index(pos) + 1}")
-        for n in range(5):
-            table[f"X{n}"] = " ".join(rng.sample(["2B", "SS", "LF", "CF"], rng.randint(1, 3)))
-        vpa = {pid: rng.choice([0.0, 0.01]) for pid in table}  # 刻意製造同分
-        feas, scores = problem(table, vpa)
-        expected = all_lineups(feas)
-        result = sv.solve(feas, scores, k=200)
-        if not expected:
-            assert not result.feasible
-            continue
-        checked += 1
-        got = [tuple(lu.assignment.values()) for lu in result.lineups]
-        assert len(got) == len(set(got))
-        assert set(got) == expected
-        values = [lu.score for lu in result.lineups]
-        assert values == sorted(values, reverse=True)
+        feas, scores = tie_heavy_problem(seed, weights)
+        groups = best_by_roster(enumerate_lineups(feas, scores))
+        for k in (1, 2, 200):
+            result = sv.solve(feas, scores, k=k)
+            if not groups:
+                assert not result.feasible
+                continue
+            check_roster_list(result, groups, k)
+        checked += bool(groups)
     assert checked >= 30
+
+
+@pytest.mark.parametrize("weights", [False, True])
+def test_arrangements_enumerate_exact_lineups_of_one_roster(weights):
+    """同一批人的排法：和窮舉的配置集合完全相同、不重複、非遞增，包含名單列表中的排法。"""
+    checked = 0
+    for seed in range(60):
+        feas, scores = tie_heavy_problem(seed, weights)
+        lineups = enumerate_lineups(feas, scores)
+        if not lineups:
+            continue
+        for roster in sv.solve(feas, scores, k=200).lineups:
+            expected = {a: v for a, v in lineups.items() if frozenset(a) == roster.players}
+            got = sv.arrangements(feas, scores, roster.players, k=1000)
+            keys = [tuple(lu.assignment.values()) for lu in got]
+            assert len(keys) == len(set(keys))
+            assert set(keys) == set(expected)
+            assert [lu.score for lu in got] == sorted((lu.score for lu in got), reverse=True)
+            assert got[0].score == pytest.approx(roster.score, abs=1e-12)
+            assert tuple(roster.assignment.values()) in set(keys)
+            checked += 1
+    assert checked >= 100
+
+
+def test_second_place_always_changes_a_player():
+    """純打擊、九人都能守多個位置時，第 2 名仍要換人，不能只是同一批人換守位。"""
+    table = {f"P{i}": "2B SS 3B" if i in (3, 4, 5) else pos for i, pos in enumerate(POSITIONS, 1)}
+    table["X1"] = "3B"
+    vpa = {**dict.fromkeys(table, 0.02), "X1": 0.0}
+    result = sv.solve(*problem(table, vpa), k=2)
+    first, second = result.lineups
+    assert second.players != first.players
+    assert "X1" in second.players and len(second.players - first.players) == 1
+    same = sv.arrangements(result.feasibility, result.scores, first.players, k=10)
+    assert len(same) > 1 and all(lu.score == first.score for lu in same)
+
+
+def test_exactly_nine_players_give_one_roster():
+    table = {
+        f"P{i}": "1B 2B 3B SS DH" if i in (2, 3, 4, 5, 9) else pos
+        for i, pos in enumerate(POSITIONS, 1)
+    }
+    feas, scores = problem(table)
+    result = sv.solve(feas, scores, k=5)
+    assert len(result.lineups) == 1 and result.complete
+    assert len(sv.arrangements(feas, scores, result.best.players, k=1000)) == 120  # 5!
+
+
+def test_nonzero_weights_keep_highest_arrangement_of_a_roster():
+    table = full_roster()
+    table["P4"], table["P5"] = "3B SS", "3B SS"
+    defense = pd.DataFrame(0.0, index=list(table), columns=list(FIELD_POSITIONS))
+    defense.loc["P4", "SS"] = 2.0  # P4 守游擊信任度高
+    feas, scores = problem(table, weights={"SS": 0.06}, defense=defense)
+    result = sv.solve(feas, scores, k=3)
+    assert len(result.lineups) == 1
+    assert result.best.assignment["SS"] == "P4"
+    worse = sv.arrangements(feas, scores, result.best.players, k=3)
+    assert [lu.assignment["SS"] for lu in worse] == ["P4", "P5"]
+    assert worse[1].score < worse[0].score
+
+
+def test_search_cap_marks_result_incomplete():
+    # 九人都能守 C 以外的七個野手位置：同一名單有 7! 種排法，第 2 份名單要很久才出現
+    spread = "1B 2B 3B SS LF CF RF"
+    table = {f"P{i}": spread for i in range(2, 9)}
+    table.update({"P1": "C", "P9": "DH", "X1": "DH"})
+    vpa = {**dict.fromkeys(table, 0.0), "X1": -0.01}
+    feas, scores = problem(table, vpa)
+    capped = sv.solve(feas, scores, k=2, max_searched=50)
+    assert not capped.complete and capped.searched == 50
+    assert len(capped.lineups) == 1
+    full = sv.solve(feas, scores, k=2)
+    assert full.complete and len(full.lineups) == 2
+    assert full.lineups[1].players - full.lineups[0].players == {"X1"}
+
+
+def test_k_one_does_no_extra_search():
+    feas, scores = random_problem(7)
+    result = sv.solve(feas, scores)
+    if result.feasible:
+        assert result.searched == 1
+
+
+def test_arrangements_input_checks():
+    feas, scores = problem(full_roster(X1="SS"))
+    with pytest.raises(ValueError, match="剛好 9 人"):
+        sv.arrangements(feas, scores, ["P1"])
+    with pytest.raises(ValueError, match="不在可行矩陣中"):
+        sv.arrangements(feas, scores, [*[f"P{i}" for i in range(1, 9)], "NOPE"])
+    with pytest.raises(ValueError, match="無法排滿"):
+        sv.arrangements(feas, scores, [*[f"P{i}" for i in range(2, 10)], "X1"])  # 沒有捕手
 
 
 def test_adding_a_player_never_lowers_the_best_score():

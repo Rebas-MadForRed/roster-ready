@@ -8,7 +8,10 @@
    DH 的權重固定為 0。權重全為 0 即純打擊。
 3. `solve` 先用二分圖最大匹配確認九席排得滿。排不滿時回報無解原因，不回傳任何分數；排得滿時，
    不可行配對的成本設為 `+inf`，用 SciPy `linear_sum_assignment` 求最佳解，再用 Murty 分割法
-   依序列出次佳方案。
+   依分數由高到低列出配置。
+4. 次佳方案的定義（D13，採 Codex 在 #28 建議的 C）：`solve` 的列表以「上場九人」去重，
+   每份名單只保留它分數最高的排法，所以第 2 名起一定換了人。同一批九人的其他守位排法由
+   `arrangements` 另外列出。翻轉區間（#22）仍以完整守位配置計算，不受這個去重影響。
 
 主分數不取整。完全同分時，結果由固定輸入順序決定（守位 C 到 DH、球員依 `player_id`），
 可重現，但不保證是字典序最小的配置。首版不加「少移防、多經驗」等次級偏好（D13）。
@@ -18,8 +21,9 @@ from __future__ import annotations
 
 import argparse
 import heapq
+import itertools
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +86,10 @@ class Lineup:
     batting: float
     defense_preference: float
 
+    @property
+    def players(self) -> frozenset[str]:
+        return frozenset(self.assignment.values())
+
     def table(self, scores: Scores) -> pd.DataFrame:
         rows = [
             {
@@ -119,10 +127,20 @@ class Infeasibility:
 
 @dataclass(frozen=True)
 class SolveResult:
+    """求解結果。
+
+    - `lineups`：不同上場名單的最佳排法，依分數由高到低；第一套即最佳配置。
+    - `complete`：是否確定列出了前 k 份名單（或已列完所有名單）。搜尋達上限時為 False，
+      此時列出的名單都正確，但可能還有分數更高、尚未找到的名單。
+    - `searched`：搜尋過的完整配置數。
+    """
+
     feasibility: Feasibility
     scores: Scores
     lineups: tuple[Lineup, ...]
     infeasibility: Infeasibility | None
+    complete: bool = True
+    searched: int = 0
 
     @property
     def feasible(self) -> bool:
@@ -407,31 +425,30 @@ def _lineup(cols: np.ndarray, scores: Scores) -> Lineup:
     )
 
 
-def solve(feasibility: Feasibility, scores: Scores, *, k: int = 1) -> SolveResult:
-    """求最佳配置與至多 `k - 1` 套次佳可行配置，依分數由高到低排列。
-
-    無解時 `lineups` 為空，只回傳 `infeasibility`，不回傳分數。
-    """
-    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
-        raise ValueError(f"k 必須是 ≥ 1 的整數，收到 {k!r}")
+def _check_inputs(feasibility: Feasibility, scores: Scores) -> None:
     for name, frame in (("total", scores.total), ("batting", scores.batting)):
         if list(frame.index) != list(POSITIONS) or list(frame.columns) != feasibility.players:
             raise ValueError(f"分數 {name} 的守位或球員和可行矩陣不一致")
     if not np.isfinite(scores.total.to_numpy(dtype=float)).all():
         raise ValueError("分數必須全部是有限數")
 
-    mask = feasibility.matrix.to_numpy()
-    if (_matching(mask) < 0).any():
-        return SolveResult(feasibility, scores, (), _diagnose(feasibility))
 
+def _check_k(k: int, name: str = "k") -> None:
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError(f"{name} 必須是 ≥ 1 的整數，收到 {k!r}")
+
+
+def _ranked(mask: np.ndarray, scores: Scores) -> Iterator[np.ndarray]:
+    """Murty 分割：依完整配置分數由高到低逐一產生配置（每個守位指派的球員欄號）。
+
+    每個子問題 = 必選配對 + 禁止配對。同分依產生順序，結果可重現。子問題在下一個配置被
+    取用時才展開，所以只取第一套時不做多餘的求解。
+    """
     base = np.where(mask, -scores.total.to_numpy(), np.inf)
-    lineups: list[Lineup] = []
-    # Murty：每個子問題 = 必選配對 + 禁止配對。依分數高到低展開，同分依產生順序。
     heap: list[tuple[float, int, np.ndarray, dict[int, int], frozenset[tuple[int, int]]]] = []
-    counter = 0
+    counter = itertools.count()
 
     def push(forced: dict[int, int], forbidden: frozenset[tuple[int, int]]) -> None:
-        nonlocal counter
         cost = base.copy()
         for i, j in forbidden:
             cost[i, j] = np.inf
@@ -441,34 +458,95 @@ def solve(feasibility: Feasibility, scores: Scores, *, k: int = 1) -> SolveResul
             cost[:, j] = np.inf
             cost[i, j] = keep
         cols = _assign(cost)
-        if cols is None:
-            return
-        lineup = _lineup(cols, scores)
-        heapq.heappush(heap, (-lineup.score, counter, cols, forced, forbidden))
-        counter += 1
+        if cols is not None:
+            score = _lineup(cols, scores).score
+            heapq.heappush(heap, (-score, next(counter), cols, forced, forbidden))
 
     push({}, frozenset())
-    while heap and len(lineups) < k:
+    while heap:
         _, _, cols, forced, forbidden = heapq.heappop(heap)
-        lineups.append(_lineup(cols, scores))
-        if len(lineups) == k:
-            break
+        yield cols
         fixed_so_far = dict(forced)
         for i in range(len(POSITIONS)):
             if i in forced:
                 continue
             push(dict(fixed_so_far), forbidden | {(i, int(cols[i]))})
             fixed_so_far[i] = int(cols[i])
+
+
+def solve(
+    feasibility: Feasibility, scores: Scores, *, k: int = 1, max_searched: int = 20_000
+) -> SolveResult:
+    """列出分數最高的 k 份不同上場名單，每份附它分數最高的守位排法。
+
+    依完整配置分數由高到低搜尋，第一次遇到的九人名單就是該名單的最高分排法；同一批人的
+    其他排法跳過（改用 `arrangements` 查看）。搜尋超過 `max_searched` 套完整配置仍沒湊滿 k 份
+    名單時停止，並把 `complete` 設為 False，不冒充完整的前 k 名。
+
+    無解時 `lineups` 為空，只回傳 `infeasibility`，不回傳分數。
+    """
+    _check_k(k)
+    _check_k(max_searched, "max_searched")
+    _check_inputs(feasibility, scores)
+    mask = feasibility.matrix.to_numpy()
+    if (_matching(mask) < 0).any():
+        return SolveResult(feasibility, scores, (), _diagnose(feasibility))
+
+    lineups: list[Lineup] = []
+    seen: set[frozenset[str]] = set()
+    searched, complete = 0, True
+    for cols in _ranked(mask, scores):
+        searched += 1
+        lineup = _lineup(cols, scores)
+        if lineup.players not in seen:
+            seen.add(lineup.players)
+            lineups.append(lineup)
+        if len(lineups) == k:
+            break
+        if searched >= max_searched:
+            complete = False
+            break
     if not lineups:
         # 匹配已確認排得滿、分數也都有限，走到這裡代表求解器本身出錯，不可回報成「可行但沒有配置」。
         raise RuntimeError("可行矩陣排得滿，但求解器沒有回傳配置")
-    return SolveResult(feasibility, scores, tuple(lineups), None)
+    # LSA 以一般浮點加總求解，和 fsum 算的分數可能差 1 ulp，取出順序因此偶爾不是非遞增。
+    # 依分數穩定排序修正；完全同分的先後不變。
+    lineups.sort(key=lambda lu: -lu.score)
+    return SolveResult(feasibility, scores, tuple(lineups), None, complete, searched)
+
+
+def arrangements(
+    feasibility: Feasibility, scores: Scores, players: Iterable[str], *, k: int = 5
+) -> tuple[Lineup, ...]:
+    """同一批九人的守位排法，依分數由高到低，至多 k 套。
+
+    第一套的分數等於該名單在 `solve` 中的分數；完全同分時，第一套不一定和 `solve` 選出的
+    排法相同（兩者在不同的子問題上求解），呈現時請以 `solve` 的排法為準，其餘列為「其他排法」。
+    """
+    _check_k(k)
+    _check_inputs(feasibility, scores)
+    players = set(players)
+    if len(players) != len(POSITIONS):
+        raise ValueError(f"上場名單必須剛好 {len(POSITIONS)} 人，收到 {len(players)} 人")
+    unknown = sorted(players - set(feasibility.players))
+    if unknown:
+        raise ValueError(f"上場名單有不在可行矩陣中的球員 {unknown}")
+    mask = feasibility.matrix.to_numpy() & feasibility.matrix.columns.isin(players)[None, :]
+    if (_matching(mask) < 0).any():
+        raise ValueError("這九人無法排滿九席")
+    found = [_lineup(cols, scores) for cols in itertools.islice(_ranked(mask, scores), k)]
+    return tuple(sorted(found, key=lambda lu: -lu.score))
 
 
 # --- 終端機示範 ---
 
 
-def format_result(result: SolveResult, names: Mapping[str, str] | None = None) -> str:
+def format_result(
+    result: SolveResult,
+    names: Mapping[str, str] | None = None,
+    same_players: Iterable[Lineup] = (),
+) -> str:
+    """終端機輸出。`same_players` 是最佳名單的其他排法（`arrangements` 的結果，含最佳排法）。"""
     names = names or {}
     label = lambda pid: f"{pid} {names.get(pid, '')}".rstrip()  # noqa: E731
     if not result.feasible:
@@ -497,6 +575,10 @@ def format_result(result: SolveResult, names: Mapping[str, str] | None = None) -
             else f"第 {rank} 名（比最佳少 {gap:.4f}）"
         )
         lines.append(f"{head}　每場 {lineup.score:+.4f} 分")
+        if rank > 1:
+            entered = "、".join(label(p) for p in sorted(lineup.players - best.players))
+            left = "、".join(label(p) for p in sorted(best.players - lineup.players))
+            lines.append(f"換入 {entered}；換出 {left}")
         table = lineup.table(result.scores)
         table["player"] = table["player_id"].map(label)
         lines.append(
@@ -505,6 +587,25 @@ def format_result(result: SolveResult, names: Mapping[str, str] | None = None) -
             )
         )
         lines.append("")
+        if rank == 1:
+            others = [lu for lu in same_players if lu.assignment != best.assignment]
+            if others:
+                lines.append("同一批人的其他守位排法：")
+                for lu in others:
+                    moved = [
+                        f"{pos} {label(pid)}"
+                        for pos, pid in lu.assignment.items()
+                        if best.assignment[pos] != pid
+                    ]
+                    gap = best.score - lu.score
+                    note = "同分" if gap == 0 else f"少 {gap:.4f}"
+                    lines.append(f"- {'、'.join(moved)}（{note}）")
+                lines.append("")
+    if not result.complete:
+        lines.append(
+            f"⚠ 搜尋了 {result.searched} 套配置仍未湊滿 {len(result.lineups) + 1} 份名單；"
+            "以上名單正確，但可能還有未列出的名單。"
+        )
     return "\n".join(lines).rstrip()
 
 
@@ -516,7 +617,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--unavailable", nargs="*", default=[], help="當天不可用的 player_id")
     parser.add_argument("--fixed", nargs="*", default=[], help="固定先發，格式 POS=player_id")
     parser.add_argument("--a", type=float, default=fake_data.FAKE_PA_PER_GAME)
-    parser.add_argument("-k", type=int, default=3, help="列出幾套配置")
+    parser.add_argument("-k", type=int, default=3, help="列出幾份不同的上場名單")
     args = parser.parse_args(argv)
 
     fixed = dict(item.split("=", 1) for item in args.fixed)
@@ -529,7 +630,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"（使用假資料；純打擊，a = {args.a}）")
     if args.unavailable:
         print("缺陣：" + "、".join(f"{p} {names.get(p, '')}" for p in args.unavailable))
-    print(format_result(solve(feas, scores, k=args.k), names))
+    result = solve(feas, scores, k=args.k)
+    same = arrangements(feas, scores, result.best.players, k=3) if result.feasible else ()
+    print(format_result(result, names, same))
 
 
 if __name__ == "__main__":
