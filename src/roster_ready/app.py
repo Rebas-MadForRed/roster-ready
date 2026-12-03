@@ -147,7 +147,8 @@ def coach_sidebar(
 # --- 名單設定 ---
 
 
-def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str]]:
+def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str], list[str]]:
+    """回傳（不可用球員, 固定先發, 衝突訊息）。有衝突時不求解，避免默默丟掉硬限制。"""
     st.subheader("今天的名單")
     st.caption("取消勾選「可上場」表示當天不可用（傷病、輪休）；健康基準與缺陣測試都會套用。")
     base = inputs.players[["player_id", "player_name"]].copy()
@@ -177,15 +178,18 @@ def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str]
     unavailable = tuple(edited.loc[~edited["available"], "player_id"])
     fixed_rows = edited.dropna(subset=["fixed"])
     fixed: dict[str, str] = {}
+    conflicts: list[str] = []
     for pid, pos in zip(fixed_rows["player_id"], fixed_rows["fixed"], strict=True):
         if pos in fixed:
-            st.error(f"{pos} 被指定給兩位球員，只保留 {fixed[pos]}。")
+            conflicts.append(f"{pos} 同時指定給 {inputs.names[fixed[pos]]} 和 {inputs.names[pid]}")
             continue
         fixed[pos] = pid
+    for msg in conflicts:
+        st.error(f"固定先發衝突：{msg}。請只保留一位，修正前不計算推薦。")
     for pos, pid in fixed.items():
         if pid in unavailable:
             st.warning(f"{inputs.names[pid]} 不可上場，忽略「固定守 {pos}」。")
-    return unavailable, fixed
+    return unavailable, fixed, conflicts
 
 
 def eligibility_section(report: scenario.Report) -> None:
@@ -285,12 +289,14 @@ def outage_tab(inputs: scenario.Inputs, sc: scenario.Scenario, unavailable) -> N
         "進攻・加權推薦",
         f"{cost['batting_outage']:+.3f}",
         delta=f"{-cost['batting_loss']:+.3f} 每場",
+        delta_color="off",
         help="只計進攻：九人 a × value_per_pa 加總，相對聯盟平均。固定 Marcel 沒有可信區間。",
     )
     m2.metric(
         "進攻・純打擊",
         f"{pure_cost['batting_outage']:+.3f}",
         delta=f"{-pure_cost['batting_loss']:+.3f} 每場",
+        delta_color="off",
     )
     m3.metric(
         "守備偏好分・加權",
@@ -421,7 +427,11 @@ def main() -> None:
 
     roster, outage = st.tabs(["名單設定", "缺陣測試"])
     with roster:
-        unavailable, fixed = roster_tab(inputs)
+        unavailable, fixed, conflicts = roster_tab(inputs)
+    if conflicts:
+        with outage:
+            st.error("名單設定的固定先發有衝突，請先修正。")
+        return
     sc = scenario.Scenario(
         levels=levels,
         scale=scale,

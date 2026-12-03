@@ -131,7 +131,27 @@ def test_app_shows_infeasibility_from_threshold():
     assert any("九席排不滿" in e.value and "門檻" in e.value for e in at.error)
 
 
-def test_app_flip_position_can_change():
+def test_app_flip_position_can_change(inputs, scale):
     at = app().run()
     at.selectbox(key="flip_pos").select("2B").run()
     assert not at.exception
+    sc = scenario.Scenario(levels("example_balanced"), scale, absent=("FK005",))
+    segments = scenario.run(inputs, sc).flips("2B").segments
+    expected = [inputs.names[s.lineup.assignment["2B"]] for s in segments]
+    assert len(expected) == 2  # 假資料在平衡設定下，2B 有一次翻轉
+    table = next(df.value for df in at.dataframe if "2B 推薦" in df.value.columns)
+    assert list(table["2B 推薦"]) == expected
+
+
+def test_app_stops_on_conflicting_fixed_starters():
+    at = app().run()
+    # 讓 FK001、FK002 都固定守 C：應顯示衝突並且不輸出推薦。
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert not at.exception
+    assert any("固定先發衝突" in e.value for e in at.error)
+    assert not at.metric
