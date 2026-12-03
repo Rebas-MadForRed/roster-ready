@@ -1,0 +1,21 @@
+# 陣容有備 Roster Ready — Apple 風格主題（設計系統 tokens.json v2）。
+# config.toml 做不到的部分（白卡、髮絲陰影、毛玻璃側欄、iOS 三段按鈕）在 src/roster_ready/theme.css。
+
+[theme]
+base = "light"
+primaryColor = "#0071e3"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f2f2f7"
+textColor = "#1d1d1f"
+linkColor = "#0066cc"
+borderColor = "#e3e3e6"
+showWidgetBorder = false
+font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', sans-serif"
+codeFont = "ui-monospace, 'SF Mono', Menlo, Consolas, monospace"
+headingFontWeights = [700, 700, 600, 600, 600, 600]
+baseRadius = "10px"
+showSidebarBorder = false
+
+[theme.sidebar]
+backgroundColor = "#ededf0"
+secondaryBackgroundColor = "#ffffff"
