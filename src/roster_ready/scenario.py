@@ -214,16 +214,25 @@ def eligibility_matrix(inputs: Inputs) -> tuple[eligibility.EligibilityResult, p
         inputs.fielding, inputs.roster, inputs.rule, inputs.overrides
     )
     elig = result.matrix()
+    # 明確的人工移除優先於假設守位：先套假設，再讓 remove 覆寫回 False。
+    t = result.table
+    removed = set(
+        zip(
+            t.loc[t["override"] == "remove", "player_id"],
+            t.loc[t["override"] == "remove", "position"],
+            strict=True,
+        )
+    )
     for pid, positions in inputs.assumed_positions.items():
         bad = sorted(set(positions) - set(FIELD_POSITIONS))
         if bad:
             raise ValueError(f"{pid} 的假設守位不合法 {bad}")
         if pid not in elig.index:
             raise ValueError(f"假設守位的球員 {pid} 不在名單中")
-        for pos in positions:
-            elig.at[pid, pos] = True
-        if inputs.rule.dh_all_fielders:
-            elig.at[pid, "DH"] = True
+        granted = list(positions) + (["DH"] if inputs.rule.dh_all_fielders else [])
+        for pos in granted:
+            if (pid, pos) not in removed:
+                elig.at[pid, pos] = True
     return result, elig
 
 

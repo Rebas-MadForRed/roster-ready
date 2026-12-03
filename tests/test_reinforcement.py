@@ -92,7 +92,8 @@ def test_offense_example_keeps_defensive_shortstop_on_the_bench(inputs, scale):
     result = rf.compare(inputs, sc, inputs.candidates)
     fk101 = by_id(result)["FK101"]
     assert fk101.position_of_candidate() is None
-    assert "不如現有人選" in rf.not_starting_reason(fk101, sc)
+    why = rf.not_starting_reason(fk101)
+    assert "可以排" in why and "SS" in why and "分數不如現有人選" in why
     assert fk101.lineup().assignment == result.base.lineup().assignment
 
 
@@ -159,6 +160,52 @@ def test_candidate_already_on_roster_or_unknown_choice_is_rejected(inputs, scale
         rf.compare(inputs, sc, inputs.candidates, chosen=["NOPE"])
 
 
+def test_explicit_remove_beats_assumed_position(inputs, scale):
+    # Codex #31：人工移除必須優先於候選人的假設守位（含 DH）。
+    import dataclasses
+
+    overrides = pd.DataFrame(
+        [("X-C", pos, "remove", "測試：教練不讓他上", "Yoyo", "2026-12-03") for pos in ("C", "DH")],
+        columns=["player_id", "position", "action", "reason", "decided_by", "decided_on"],
+    )
+    with_overrides = dataclasses.replace(inputs, overrides=overrides)
+    table = candidates(("X-C", "假外部捕手", "C", "assumed", 0.05, "假設"))
+    opt = rf.compare(with_overrides, setting("example_offense", scale), table).options[0]
+    matrix = opt.plan.feasibility.matrix
+    assert not matrix.at["C", "X-C"] and not matrix.at["DH", "X-C"]
+    assert opt.candidate.listed_not_eligible == ("C",)
+    assert opt.position_of_candidate() is None
+
+
+def test_reason_names_hard_constraints_instead_of_blaming_the_score(inputs, scale):
+    # Codex #31：打擊很好的假設捕手，C 與 DH 都被固定先發佔用時，原因是固定先發，不是分數。
+    table = candidates(("X-C", "假外部捕手", "C", "assumed", 0.05, "假設"))
+    sc = setting("example_offense", scale, fixed={"C": "FK001", "DH": "FK009"})
+    opt = rf.compare(inputs, sc, table).options[0]
+    assert opt.position_of_candidate() is None
+    why = rf.not_starting_reason(opt)
+    assert why.startswith("沒有可排的位置")
+    assert "C、DH 已由固定先發佔用" in why
+    assert "分數" not in why
+
+
+def test_reason_follows_the_displayed_mode(inputs, scale):
+    # Codex #31：平衡範例下 FK101 加權先發 SS、純打擊不先發；純打擊模式要有原因。
+    opt = by_id(rf.compare(inputs, setting("example_balanced", scale), inputs.candidates))["FK101"]
+    assert opt.position_of_candidate(weighted=True) == "SS"
+    assert opt.position_of_candidate(weighted=False) is None
+    assert rf.not_starting_reason(opt, weighted=True) == ""
+    assert "純打擊" in rf.not_starting_reason(opt, weighted=False)
+
+
+def test_missing_defense_flag_uses_final_eligibility(inputs, scale):
+    # Codex #31：候選人表只列 SS，但紀錄讓 FK101 也能守 2B（2B 沒有守備分數），也要標缺資料。
+    table = candidates(("FK101", "假二軍游擊", "SS", "record", None, ""))
+    opt = rf.compare(inputs, setting("example_balanced", scale), table).options[0]
+    assert opt.candidate.eligible_positions == ("2B", "SS")
+    assert opt.candidate.defense_missing == ("2B",)
+
+
 # --- 畫面 ---
 
 
@@ -193,3 +240,7 @@ def test_app_pure_batting_mode_has_no_star():
     at.segmented_control(key="reinforce_mode").set_value("純打擊").run()
     assert not at.exception
     assert not any(label.startswith("★") for label in comparison_table(at)["選項"])
+    # 純打擊模式下 FK101 不先發，細節要寫出原因（Codex #31：原本是空白）
+    at.selectbox(key="reinforce_detail").select("FK101").run()
+    info = [i.value for i in at.info if "不會先發" in i.value]
+    assert info and "純打擊" in info[0] and "不會先發：。" not in info[0]

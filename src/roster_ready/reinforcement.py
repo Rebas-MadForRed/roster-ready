@@ -26,7 +26,7 @@ import pandas as pd
 
 from roster_ready import scenario
 from roster_ready import solver as sv
-from roster_ready.eligibility import FIELD_POSITIONS
+from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
 CANDIDATE_COLUMNS = (
     "candidate_id",
@@ -89,7 +89,8 @@ class CandidateInfo:
     value_assumed: bool
     value_per_pa: float
     defense_missing: tuple[str, ...]  # 守備信任分數缺資料（以 0 代理）的守位
-    listed_not_eligible: tuple[str, ...]  # 有紀錄者：列出但紀錄未達門檻的守位
+    listed_not_eligible: tuple[str, ...]  # 列出但最終沒有資格的守位（紀錄未達門檻或人工移除）
+    eligible_positions: tuple[str, ...]  # 最終有資格的八個守位（不含 DH），求解實際使用
     note: str
 
 
@@ -197,12 +198,11 @@ def _with_candidate(
         inputs, players=players, value_per_pa=vpa, defense=defense, assumed_positions=assumed
     )
 
-    listed_not = ()
-    if not assumed_pos:
-        _, elig = scenario.eligibility_matrix(new)
-        listed_not = tuple(p for p in cand["positions"] if not elig.at[cid, p])
-    # 只在候選人可能守的守位提示守備缺資料。
-    shown_missing = tuple(p for p in missing if p in cand["positions"])
+    _, elig = scenario.eligibility_matrix(new)
+    eligible_positions = tuple(p for p in FIELD_POSITIONS if elig.at[cid, p])
+    listed_not = tuple(p for p in cand["positions"] if not elig.at[cid, p])
+    # 依最終資格提示守備缺資料：求解實際可能用到 0 代理的守位都要列出。
+    shown_missing = tuple(p for p in missing if p in eligible_positions)
     info = CandidateInfo(
         candidate_id=cid,
         name=str(cand["name"]),
@@ -212,6 +212,7 @@ def _with_candidate(
         value_per_pa=value,
         defense_missing=shown_missing,
         listed_not_eligible=listed_not,
+        eligible_positions=eligible_positions,
         note=str(cand["note"]),
     )
     return new, info
@@ -248,18 +249,31 @@ def compare(
     return Comparison(base, tuple(options[i] for i in order), base_report.healthy)
 
 
-def not_starting_reason(option: Option, sc: scenario.Scenario) -> str:
-    """候選人加入後沒有先發時的說明。"""
+REASON_TEXT = {
+    sv.ELIGIBILITY: "沒有守位資格",
+    sv.AVAILABILITY: "當天不可用",
+    sv.FIXED: "已由固定先發佔用",
+    sv.MIN_STARTS: "未達先發場次門檻",
+}
+
+
+def not_starting_reason(option: Option, weighted: bool = True) -> str:
+    """候選人在 `weighted` 指定的推薦中沒有先發時的說明；有先發時回傳空字串。
+
+    九席（含 DH）都被硬限制擋住時，列出各守位的原因；還有可排的位置時，才說是分數比不過。
+    """
     cand = option.candidate
-    if cand is None or option.position_of_candidate() is not None:
+    if cand is None or not option.feasible or option.position_of_candidate(weighted) is not None:
         return ""
     feas = option.plan.feasibility
     cid = cand.candidate_id
-    reasons = {pos: feas.reasons(cid, pos) for pos in FIELD_POSITIONS}
+    reasons = {pos: feas.reasons(cid, pos) for pos in POSITIONS}
     playable = [pos for pos, r in reasons.items() if not r]
-    gated = [pos for pos, r in reasons.items() if r == [sv.MIN_STARTS]]
-    if not playable and gated:
-        return f"未達先發場次門檻（{'、'.join(gated)}），目前只能當 DH，且不如現有人選"
-    if not playable:
-        return "沒有可守的守位，只能當 DH，且不如現有人選"
-    return "在目前設定下，打擊與守備偏好加總不如現有人選"
+    mode = "目前教練設定" if weighted else "純打擊"
+    if playable:
+        return f"可以排 {'、'.join(playable)}，但在{mode}下分數不如現有人選（同分時依固定輸入順序）"
+    groups: dict[str, list[str]] = {}
+    for pos, r in reasons.items():
+        key = "、".join(REASON_TEXT[x] for x in r)
+        groups.setdefault(key, []).append(pos)
+    return "沒有可排的位置：" + "；".join(f"{'、'.join(ps)} {why}" for why, ps in groups.items())

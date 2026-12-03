@@ -469,7 +469,7 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     )
     weighted = mode != "純打擊"
     summary_section(result, weighted)
-    detail_section(result, sc, weighted)
+    detail_section(result, weighted)
 
 
 def candidates_section(result: reinforcement.Comparison) -> None:
@@ -481,7 +481,7 @@ def candidates_section(result: reinforcement.Comparison) -> None:
         rows.append(
             {
                 "候選人": f"{c.name}（{c.candidate_id}）",
-                "可守守位": "、".join(c.positions) or "（無）",
+                "可守守位": "、".join(c.eligible_positions) or "（只能 DH）",
                 "守位來源": "假設" if c.positions_assumed else "紀錄",
                 "進攻價值（每場）": c.value_per_pa * a,
                 "能力來源": "假設" if c.value_assumed else "模型",
@@ -500,7 +500,9 @@ def candidates_section(result: reinforcement.Comparison) -> None:
         c = opt.candidate
         if c.listed_not_eligible:
             listed = "、".join(c.listed_not_eligible)
-            st.caption(f"{c.name}：列出的 {listed} 紀錄未達資格門檻，不排這些守位。")
+            st.caption(
+                f"{c.name}：候選人表列出的 {listed} 沒有資格（紀錄未達門檻或人工移除），不排。"
+            )
         if c.defense_missing:
             st.caption(
                 f"{c.name}：{'、'.join(c.defense_missing)} 沒有守備信任分數，以 0（平均）代理。"
@@ -562,7 +564,7 @@ def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
         st.caption("純打擊：只看進攻排出的陣容；排序仍依加權配置分數，方便和上面對照。")
 
 
-def detail_section(result: reinforcement.Comparison, sc: scenario.Scenario, weighted: bool) -> None:
+def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
     st.subheader("單一候選人細節")
     options = {o.candidate.candidate_id: o for o in result.options}
     cid = st.selectbox(
@@ -579,7 +581,7 @@ def detail_section(result: reinforcement.Comparison, sc: scenario.Scenario, weig
     after = opt.lineup(weighted)
     where = opt.position_of_candidate(weighted)
     if where is None:
-        why = reinforcement.not_starting_reason(opt, sc)
+        why = reinforcement.not_starting_reason(opt, weighted)
         st.info(f"在目前設定下，{opt.candidate.name} 不會先發：{why}。")
     else:
         st.success(f"{opt.candidate.name} 先發守 {pos_label(where)}。")
