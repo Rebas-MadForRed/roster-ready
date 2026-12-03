@@ -1,7 +1,7 @@
 # 2026-12-04 Streamlit 介面改成 Apple 風格
 
 - 作者：Claude Code
-- Branch／PR：`claude/apple-ui`／（尚未開 PR）
+- Branch／PR：`claude/apple-ui`／#32
 - Roadmap 階段：11/28–12/04
 
 ## 做了什麼
@@ -47,5 +47,5 @@
 
 ## 下一步
 
-- 開 PR，請另一位成員或 Codex review。
+- 請另一位成員或 Codex review #32。
 - 結果說明分頁照同一套樣式做。
