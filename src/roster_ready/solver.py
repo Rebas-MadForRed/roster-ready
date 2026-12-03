@@ -15,6 +15,12 @@
 
 主分數不取整。完全同分時，結果由固定輸入順序決定（守位 C 到 DH、球員依 `player_id`），
 可重現，但不保證是字典序最小的配置。首版不加「少移防、多經驗」等次級偏好（D13）。
+
+數值容差：`linear_sum_assignment` 以一般浮點加總求解，回報的分數以 `math.fsum` 計算，兩者在近似
+同分時可能差幾個 ulp。因此與 architecture.md 翻轉區間相同，分差在 `TOLERANCE`（每場 1e-9 分）
+以內視為同分：同分者依搜尋順序排列，列表分數在容差內非遞增，名單的代表排法和該名單真正的
+最高分排法最多差 `TOLERANCE`。結果不做事後排序，所以 `solve(k=j)` 一定是 `solve(k=K)`（j < K）
+的前綴，最佳配置不隨 k 改變。
 """
 
 from __future__ import annotations
@@ -41,6 +47,9 @@ AVAILABILITY = "availability"  # 當天不可用（傷病、輪休等）
 FIXED = "fixed"  # 固定先發：該守位已指定他人，或此人已固定在其他守位
 MIN_STARTS = "min_starts"  # 未達教練門檻（#22）
 REASONS: tuple[str, ...] = (ELIGIBILITY, AVAILABILITY, FIXED, MIN_STARTS)
+
+# 分差在此以內視為同分（每場得分），與 architecture.md 翻轉區間的 τ 預設相同。
+TOLERANCE = 1e-9
 
 # 無解類型
 NO_CANDIDATE = "no_candidate"  # 該守位沒有任何可行人選
@@ -130,9 +139,11 @@ class SolveResult:
     """求解結果。
 
     - `lineups`：不同上場名單的最佳排法，依分數由高到低；第一套即最佳配置。
-    - `complete`：是否確定列出了前 k 份名單（或已列完所有名單）。搜尋達上限時為 False，
-      此時列出的名單都正確，但可能還有分數更高、尚未找到的名單。
+    - `complete`：是否已湊滿 k 份名單，或確認沒有其他名單。搜尋達 `max_searched` 仍未湊滿時為
+      False：已列出的就是前幾名（在容差內），尚未找到的名單分數都不會更高；搜尋剛好在上限停下時，
+      也可能其實已經沒有其他名單，只是還沒確認。
     - `searched`：搜尋過的完整配置數。
+    - `k`：要求的名單份數。
     """
 
     feasibility: Feasibility
@@ -141,6 +152,7 @@ class SolveResult:
     infeasibility: Infeasibility | None
     complete: bool = True
     searched: int = 0
+    k: int = 1
 
     @property
     def feasible(self) -> bool:
@@ -490,7 +502,7 @@ def solve(
     _check_inputs(feasibility, scores)
     mask = feasibility.matrix.to_numpy()
     if (_matching(mask) < 0).any():
-        return SolveResult(feasibility, scores, (), _diagnose(feasibility))
+        return SolveResult(feasibility, scores, (), _diagnose(feasibility), k=k)
 
     lineups: list[Lineup] = []
     seen: set[frozenset[str]] = set()
@@ -509,10 +521,8 @@ def solve(
     if not lineups:
         # 匹配已確認排得滿、分數也都有限，走到這裡代表求解器本身出錯，不可回報成「可行但沒有配置」。
         raise RuntimeError("可行矩陣排得滿，但求解器沒有回傳配置")
-    # LSA 以一般浮點加總求解，和 fsum 算的分數可能差 1 ulp，取出順序因此偶爾不是非遞增。
-    # 依分數穩定排序修正；完全同分的先後不變。
-    lineups.sort(key=lambda lu: -lu.score)
-    return SolveResult(feasibility, scores, tuple(lineups), None, complete, searched)
+    # 不做事後排序：近似同分（差距 ≤ TOLERANCE）依搜尋順序排列，solve(k) 才會是 solve(K) 的前綴。
+    return SolveResult(feasibility, scores, tuple(lineups), None, complete, searched, k)
 
 
 def arrangements(
@@ -520,8 +530,8 @@ def arrangements(
 ) -> tuple[Lineup, ...]:
     """同一批九人的守位排法，依分數由高到低，至多 k 套。
 
-    第一套的分數等於該名單在 `solve` 中的分數；完全同分時，第一套不一定和 `solve` 選出的
-    排法相同（兩者在不同的子問題上求解），呈現時請以 `solve` 的排法為準，其餘列為「其他排法」。
+    第一套的分數和該名單在 `solve` 中的分數相差不超過 `TOLERANCE`；同分時第一套不一定和 `solve`
+    選出的排法相同（兩者在不同的子問題上求解），呈現時以 `solve` 的排法為準，其餘列為「其他排法」。
     """
     _check_k(k)
     _check_inputs(feasibility, scores)
@@ -534,8 +544,7 @@ def arrangements(
     mask = feasibility.matrix.to_numpy() & feasibility.matrix.columns.isin(players)[None, :]
     if (_matching(mask) < 0).any():
         raise ValueError("這九人無法排滿九席")
-    found = [_lineup(cols, scores) for cols in itertools.islice(_ranked(mask, scores), k)]
-    return tuple(sorted(found, key=lambda lu: -lu.score))
+    return tuple(_lineup(cols, scores) for cols in itertools.islice(_ranked(mask, scores), k))
 
 
 # --- 終端機示範 ---
@@ -571,7 +580,7 @@ def format_result(
             "最佳配置"
             if rank == 1
             else f"第 {rank} 名（與最佳同分）"
-            if gap == 0
+            if gap <= TOLERANCE
             else f"第 {rank} 名（比最佳少 {gap:.4f}）"
         )
         lines.append(f"{head}　每場 {lineup.score:+.4f} 分")
@@ -598,13 +607,13 @@ def format_result(
                         if best.assignment[pos] != pid
                     ]
                     gap = best.score - lu.score
-                    note = "同分" if gap == 0 else f"少 {gap:.4f}"
+                    note = "同分" if gap <= TOLERANCE else f"少 {gap:.4f}"
                     lines.append(f"- {'、'.join(moved)}（{note}）")
                 lines.append("")
     if not result.complete:
         lines.append(
-            f"⚠ 搜尋了 {result.searched} 套配置仍未湊滿 {len(result.lineups) + 1} 份名單；"
-            "以上名單正確，但可能還有未列出的名單。"
+            f"⚠ 搜尋了 {result.searched} 套配置，只找到 {len(result.lineups)} 份名單"
+            f"（要求 {result.k} 份）；以上就是前幾名，但可能還有分數較低、未列出的名單。"
         )
     return "\n".join(lines).rstrip()
 

@@ -1,5 +1,6 @@
 """單場九席指派求解器（#10）。"""
 
+import itertools
 import math
 import random
 
@@ -61,19 +62,41 @@ def best_by_roster(lineups: dict[tuple[str, ...], float]) -> dict[frozenset[str]
     return out
 
 
+TAU = sv.TOLERANCE
+
+
+def close(x: float, y: float) -> bool:
+    """只用絕對容差 τ（pytest.approx 預設還有 rel=1e-6，太寬）。"""
+    return abs(x - y) <= TAU
+
+
+def nonincreasing(values: list[float]) -> bool:
+    """在 τ 內非遞增。"""
+    return all(later <= earlier + TAU for earlier, later in itertools.pairwise(values))
+
+
 def check_roster_list(result: sv.SolveResult, groups: dict[frozenset[str], float], k: int) -> None:
-    """名單列表須和窮舉一致：名單不重複、分數 = 該名單最高分、非遞增、前 k 名正確（含邊界同分）。"""
+    """名單列表須和窮舉一致（容差 τ 內）。
+
+    名單不重複；每份名單的分數 = 其排法的實際分數，且和該名單最高分相差 ≤ τ；列表在 τ 內非遞增；
+    比第 k 名高出 τ 以上的名單一定入選；k 大於名單數時列出全部。
+    """
+    total = result.scores.total
     rosters = [lu.players for lu in result.lineups]
     assert len(rosters) == len(set(rosters))
+    assert len(rosters) == min(k, len(groups))
     for lu in result.lineups:
-        assert lu.score == pytest.approx(groups[lu.players], abs=1e-12)
         assert len(lu.players) == 9
         for pos, pid in lu.assignment.items():
             assert result.feasibility.matrix.at[pos, pid]
+        assert lu.score == math.fsum(total.at[pos, pid] for pos, pid in lu.assignment.items())
+        assert close(lu.score, groups[lu.players])
     values = [lu.score for lu in result.lineups]
-    assert values == sorted(values, reverse=True)
+    assert nonincreasing(values)
     expected = sorted(groups.values(), reverse=True)[:k]
-    assert values == pytest.approx(expected, abs=1e-12)
+    assert all(close(x, y) for x, y in zip(sorted(values, reverse=True), expected, strict=True))
+    floor = min(values)
+    assert {r for r, v in groups.items() if v > floor + TAU} <= set(rosters)
     if len(groups) <= k:
         assert set(rosters) == set(groups)
 
@@ -180,8 +203,8 @@ def test_arrangements_enumerate_exact_lineups_of_one_roster(weights):
             keys = [tuple(lu.assignment.values()) for lu in got]
             assert len(keys) == len(set(keys))
             assert set(keys) == set(expected)
-            assert [lu.score for lu in got] == sorted((lu.score for lu in got), reverse=True)
-            assert got[0].score == pytest.approx(roster.score, abs=1e-12)
+            assert nonincreasing([lu.score for lu in got])
+            assert close(got[0].score, roster.score)
             assert tuple(roster.assignment.values()) in set(keys)
             checked += 1
     assert checked >= 100
@@ -240,11 +263,59 @@ def test_search_cap_marks_result_incomplete():
     assert full.lineups[1].players - full.lineups[0].players == {"X1"}
 
 
-def test_k_one_does_no_extra_search():
-    feas, scores = random_problem(7)
+def test_k_one_does_no_extra_search(monkeypatch):
+    feas, scores = problem(full_roster(X1="SS 2B", X2="C"))
+    calls = []
+    real = sv._assign
+    monkeypatch.setattr(sv, "_assign", lambda cost: calls.append(1) or real(cost))
     result = sv.solve(feas, scores)
-    if result.feasible:
-        assert result.searched == 1
+    assert result.searched == 1
+    assert len(calls) == 1  # 只求解根問題，沒有展開子問題
+
+
+def test_smaller_k_is_a_prefix_of_larger_k():
+    """Codex review #28（6bbacf1）：最佳名單不可隨 k 改變；solve(k=j) 必須是 solve(k=K) 的前綴。"""
+    for seed in [*range(150), 468, 589, 599]:
+        feas, scores = random_problem(seed)
+        full = sv.solve(feas, scores, k=5)
+        if not full.feasible:
+            continue
+        for j in range(1, 5):
+            part = sv.solve(feas, scores, k=j)
+            assert [lu.assignment for lu in part.lineups] == [
+                lu.assignment for lu in full.lineups[:j]
+            ]
+
+
+def test_near_tie_regressions_from_codex_review():
+    # seed 599：兩份名單相差 1 ulp，k=1 與 k=2 原本選出不同的最佳名單
+    feas, scores = random_problem(599)
+    bests = {sv.solve(feas, scores, k=k).best.players for k in (1, 2, 5)}
+    assert len(bests) == 1
+    # seed 468：代表排法比名單真正最高分低幾個 ulp，須在 τ 內
+    feas, scores = random_problem(468)
+    groups = best_by_roster(enumerate_lineups(feas, scores))
+    for lu in sv.solve(feas, scores, k=5).lineups:
+        assert close(lu.score, groups[lu.players])
+    # seed 589：同批人其他排法高 1 ulp 時，畫面不可出現「少 -0.0000」
+    feas, scores = random_problem(589)
+    result = sv.solve(feas, scores)
+    same = sv.arrangements(feas, scores, result.best.players, k=5)
+    out = sv.format_result(result, None, same)
+    assert "-0.0000" not in out
+
+
+def test_search_cap_boundaries():
+    two_rosters = full_roster(X1="DH")
+    feas, scores = problem(two_rosters, {"X1": -0.01})
+    exact = sv.solve(feas, scores, k=2, max_searched=2)
+    assert exact.complete and len(exact.lineups) == 2  # 剛好在上限湊滿：完整
+    single = full_roster()
+    feas, scores = problem(single)
+    capped = sv.solve(feas, scores, k=2, max_searched=1)
+    assert not capped.complete and len(capped.lineups) == 1  # 停在上限：尚未確認沒有其他名單
+    exhausted = sv.solve(feas, scores, k=2, max_searched=10)
+    assert exhausted.complete and len(exhausted.lineups) == 1  # 搜完確認只有一份名單
 
 
 def test_arrangements_input_checks():
@@ -543,6 +614,19 @@ def test_fake_data_shortstop_absence():
 
 
 def test_cli_runs(capsys):
-    sv.main(["--unavailable", "FK005", "-k", "2"])
+    sv.main(["--unavailable", "FK005", "-k", "3"])
     out = capsys.readouterr().out
     assert "最佳配置" in out and "FK005" in out
+    assert "同一批人的其他守位排法：" in out
+    assert "2B FK007 假工具人、SS FK004 假二壘（同分）" in out
+    assert "換入 FK012 假救火游擊；換出 FK006 假三壘" in out
+    assert "-0.0000" not in out and "⚠" not in out
+
+
+def test_format_warns_when_search_is_incomplete():
+    spread = "1B 2B 3B SS LF CF RF"
+    table = {f"P{i}": spread for i in range(2, 9)}
+    table.update({"P1": "C", "P9": "DH", "X1": "DH"})
+    result = sv.solve(*problem(table, {"X1": -0.01}), k=2, max_searched=50)
+    out = sv.format_result(result)
+    assert "只找到 1 份名單（要求 2 份）" in out
