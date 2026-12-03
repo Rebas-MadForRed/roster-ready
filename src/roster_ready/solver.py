@@ -16,11 +16,17 @@
 主分數不取整。完全同分時，結果由固定輸入順序決定（守位 C 到 DH、球員依 `player_id`），
 可重現，但不保證是字典序最小的配置。首版不加「少移防、多經驗」等次級偏好（D13）。
 
-數值容差：`linear_sum_assignment` 以一般浮點加總求解，回報的分數以 `math.fsum` 計算，兩者在近似
-同分時可能差幾個 ulp。因此與 architecture.md 翻轉區間相同，分差在 `TOLERANCE`（每場 1e-9 分）
-以內視為同分：同分者依搜尋順序排列，列表分數在容差內非遞增，名單的代表排法和該名單真正的
-最高分排法最多差 `TOLERANCE`。結果不做事後排序，所以 `solve(k=j)` 一定是 `solve(k=K)`（j < K）
-的前綴，最佳配置不隨 k 改變。
+數值約定：
+- `linear_sum_assignment` 以一般浮點運算求解，回報的分數以 `math.fsum` 計算，兩者在近似同分時
+  可能差幾個 ulp。比較時沿用 architecture.md 翻轉區間的 τ（`TOLERANCE`，每場 1e-9 分），
+  分差在 τ 以內視為同分。
+- 每個配對的分數限制在 ±`MAX_ABS_SCORE`（每場 10 分）以內；真實值遠小於此（例如 4.2 × 0.05 ≈
+  0.2）。超出範圍多半是單位錯誤（例如把每 600 打席得分當成每打席），直接報錯。在這個範圍內，
+  九席總分的浮點誤差約為 15 × 10 × 2⁻⁵² 的量級（約 1e-13），遠小於 τ，因此以下兩項保證成立：
+  名單的代表排法和該名單真正的最高分排法最多差 τ；列表分數在 τ 內非遞增。範圍外不做這兩項保證，
+  所以不接受範圍外的輸入。
+- 搜尋依各子問題回報的浮點分數排序，完全相等才依產生順序。結果不做事後排序，所以 `solve(k=j)`
+  一定是 `solve(k=K)`（j < K）的前綴，最佳配置不隨 k 改變。
 """
 
 from __future__ import annotations
@@ -50,6 +56,8 @@ REASONS: tuple[str, ...] = (ELIGIBILITY, AVAILABILITY, FIXED, MIN_STARTS)
 
 # 分差在此以內視為同分（每場得分），與 architecture.md 翻轉區間的 τ 預設相同。
 TOLERANCE = 1e-9
+# 每個配對分數的絕對值上限（每場得分）。保證浮點誤差遠小於 TOLERANCE，也用來抓單位錯誤。
+MAX_ABS_SCORE = 10.0
 
 # 無解類型
 NO_CANDIDATE = "no_candidate"  # 該守位沒有任何可行人選
@@ -336,6 +344,7 @@ def build_scores(
         raise ValueError(
             "輸入數值過大，計算後的分數溢位；請確認 a、value_per_pa、權重與守備分數的單位"
         )
+    _check_range(total)
     frame = lambda values: pd.DataFrame(values, index=list(POSITIONS), columns=order)  # noqa: E731
     return Scores(
         total=frame(total),
@@ -437,12 +446,23 @@ def _lineup(cols: np.ndarray, scores: Scores) -> Lineup:
     )
 
 
+def _check_range(total: np.ndarray) -> None:
+    worst = float(np.abs(total).max())
+    if worst > MAX_ABS_SCORE:
+        raise ValueError(
+            f"配對分數的絕對值最大為 {worst:g}，超過每場 {MAX_ABS_SCORE:g} 分的上限；"
+            "請確認 a、value_per_pa、權重與守備分數的單位"
+        )
+
+
 def _check_inputs(feasibility: Feasibility, scores: Scores) -> None:
     for name, frame in (("total", scores.total), ("batting", scores.batting)):
         if list(frame.index) != list(POSITIONS) or list(frame.columns) != feasibility.players:
             raise ValueError(f"分數 {name} 的守位或球員和可行矩陣不一致")
-    if not np.isfinite(scores.total.to_numpy(dtype=float)).all():
+    total = scores.total.to_numpy(dtype=float)
+    if not np.isfinite(total).all():
         raise ValueError("分數必須全部是有限數")
+    _check_range(total)
 
 
 def _check_k(k: int, name: str = "k") -> None:
@@ -550,6 +570,14 @@ def arrangements(
 # --- 終端機示範 ---
 
 
+def _gap_note(reference: Lineup, other: Lineup, prefix: str = "") -> str:
+    """和參考配置比較的文字。|差距| ≤ τ 才算同分；反向超過 τ 照實寫「多」，不掩蓋精度問題。"""
+    gap = reference.score - other.score
+    if abs(gap) <= TOLERANCE:
+        return "與最佳同分" if prefix else "同分"
+    return f"{prefix}{'少' if gap > 0 else '多'} {abs(gap):.4f}"
+
+
 def format_result(
     result: SolveResult,
     names: Mapping[str, str] | None = None,
@@ -575,14 +603,7 @@ def format_result(
     best = result.best
     lines = []
     for rank, lineup in enumerate(result.lineups, start=1):
-        gap = best.score - lineup.score
-        head = (
-            "最佳配置"
-            if rank == 1
-            else f"第 {rank} 名（與最佳同分）"
-            if gap <= TOLERANCE
-            else f"第 {rank} 名（比最佳少 {gap:.4f}）"
-        )
+        head = "最佳配置" if rank == 1 else f"第 {rank} 名（{_gap_note(best, lineup, '比最佳')}）"
         lines.append(f"{head}　每場 {lineup.score:+.4f} 分")
         if rank > 1:
             entered = "、".join(label(p) for p in sorted(lineup.players - best.players))
@@ -606,9 +627,7 @@ def format_result(
                         for pos, pid in lu.assignment.items()
                         if best.assignment[pos] != pid
                     ]
-                    gap = best.score - lu.score
-                    note = "同分" if gap <= TOLERANCE else f"少 {gap:.4f}"
-                    lines.append(f"- {'、'.join(moved)}（{note}）")
+                    lines.append(f"- {'、'.join(moved)}（{_gap_note(best, lu)}）")
                 lines.append("")
     if not result.complete:
         lines.append(

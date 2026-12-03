@@ -287,22 +287,96 @@ def test_smaller_k_is_a_prefix_of_larger_k():
             ]
 
 
-def test_near_tie_regressions_from_codex_review():
-    # seed 599：兩份名單相差 1 ulp，k=1 與 k=2 原本選出不同的最佳名單
+def test_near_tie_seed_599_best_does_not_depend_on_k():
+    """Codex review #28：兩份名單相差 1 ulp，k=1 與 k=2 原本選出不同的最佳名單。"""
     feas, scores = random_problem(599)
-    bests = {sv.solve(feas, scores, k=k).best.players for k in (1, 2, 5)}
-    assert len(bests) == 1
-    # seed 468：代表排法比名單真正最高分低幾個 ulp，須在 τ 內
+    assert len({sv.solve(feas, scores, k=k).best.players for k in (1, 2, 5)}) == 1
+
+
+def test_near_tie_seed_468_representative_within_tau():
+    """代表排法比名單真正最高分低幾個 ulp，須在 τ 內。"""
     feas, scores = random_problem(468)
     groups = best_by_roster(enumerate_lineups(feas, scores))
     for lu in sv.solve(feas, scores, k=5).lineups:
         assert close(lu.score, groups[lu.players])
-    # seed 589：同批人其他排法高 1 ulp 時，畫面不可出現「少 -0.0000」
+
+
+def test_near_tie_seed_589_no_negative_gap_in_cli():
+    """同一批人的其他排法高 1 ulp 時，畫面不可出現「少 -0.0000」。"""
     feas, scores = random_problem(589)
     result = sv.solve(feas, scores)
     same = sv.arrangements(feas, scores, result.best.players, k=5)
-    out = sv.format_result(result, None, same)
-    assert "-0.0000" not in out
+    assert "-0.0000" not in sv.format_result(result, None, same)
+
+
+def test_scores_outside_supported_range_are_rejected():
+    """Codex review #28（bc86d98）：範圍外的分數讓 τ 保證不成立，必須報錯而不是默默給錯結果。"""
+    table = full_roster()
+    with pytest.raises(ValueError, match="上限"):
+        sv.build_scores(list(table), {**dict.fromkeys(table, 0.0), "P1": 3.0}, 4.2)  # 12.6 分
+    # Codex 反例一：守備分數 1e16 的抵銷
+    table.update(dict.fromkeys(["P1", "P2", "P3"], "C 1B 2B"))
+    defense = pd.DataFrame(0.0, index=list(table), columns=list(FIELD_POSITIONS))
+    defense.loc[["P1", "P2", "P3"], ["C", "1B", "2B"]] = [
+        [0, -1e16, 1],
+        [1e16, 1, 1e16],
+        [1e16, 0, -1e16],
+    ]
+    with pytest.raises(ValueError, match="上限"):
+        problem(table, weights={"C": 1, "1B": 1, "2B": 1}, defense=defense)
+    # Codex 反例二：直接把分數表放大 2**30 後交給 solve
+    feas, scores = random_problem(599)
+    scaled = sv.Scores(
+        *(x * 2**30 for x in (scores.total, scores.batting, scores.defense_preference))
+    )
+    with pytest.raises(ValueError, match="上限"):
+        sv.solve(feas, scaled)
+    with pytest.raises(ValueError, match="上限"):
+        sv.arrangements(feas, scaled, sv.solve(feas, scores).best.players)
+
+
+def test_tau_guarantees_hold_near_the_score_limit():
+    """分數接近上限時，代表排法與名單最高分仍在 τ 內，列表在 τ 內非遞增。"""
+    for seed in range(40):
+        rng = random.Random(9000 + seed)
+        players = [f"R{j:02d}" for j in range(11)]
+        table = {p: " ".join(pos for pos in POSITIONS if rng.random() < 0.35) for p in players}
+        vpa = {p: rng.uniform(-2.0, 2.0) for p in players}  # 4.2 × 2 ≈ 8.4 分
+        defense = pd.DataFrame(
+            {pos: [rng.uniform(-10, 10) for _ in players] for pos in FIELD_POSITIONS}, index=players
+        )
+        feas, scores = problem(table, vpa, a=4.2, weights={"SS": 0.15, "C": 0.15}, defense=defense)
+        groups = best_by_roster(enumerate_lineups(feas, scores))
+        result = sv.solve(feas, scores, k=4)
+        if not groups:
+            continue
+        check_roster_list(result, groups, 4)
+        for lu in result.lineups:
+            got = sv.arrangements(feas, scores, lu.players, k=50)
+            assert nonincreasing([x.score for x in got])
+            assert close(got[0].score, groups[lu.players])
+
+
+def lineup_with_score(score: float) -> sv.Lineup:
+    return sv.Lineup(dict(zip(POSITIONS, "ABCDEFGHI", strict=True)), score, score, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("delta", "expected"),
+    [
+        (0.0, "同分"),
+        (TAU / 2, "同分"),
+        (-TAU / 2, "同分"),
+        (2e-9, "少 0.0000"),
+        (-2e-9, "多 0.0000"),
+        (-2.0, "多 2.0000"),
+        (0.0126, "少 0.0126"),
+    ],
+)
+def test_gap_note_uses_absolute_tolerance(delta, expected):
+    """Codex review #28（bc86d98）：超過 τ 的反向差距不可標成「同分」。"""
+    best = lineup_with_score(0.5)
+    assert sv._gap_note(best, lineup_with_score(0.5 - delta)) == expected
 
 
 def test_search_cap_boundaries():
