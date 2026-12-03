@@ -143,6 +143,67 @@ def fake_roster() -> pd.DataFrame:
     )
 
 
+# --- 補強候選人（資料交接約定 3.6 `candidates`） ---
+#
+# FK101 有 Rebas 紀錄（守位依 fielding、能力依 projections）；X- 開頭的兩位沒有紀錄，守位與能力
+# 都是人工假設。設計成游擊缺陣時三人各自落在不同結果：FK101 以守備取代工具人守游擊、X-003 以打擊
+# 取代工具人、X-002 只會補到右外。
+
+FAKE_CANDIDATE_FIELDING: dict[str, dict[str, tuple[int, int]]] = {
+    "FK101": {"SS": (12, 10), "2B": (6, 2)},  # 二軍游擊，一軍出賽不多
+}
+FAKE_CANDIDATE_VALUE_PER_PA: dict[str, float] = {"FK101": -0.005}
+FAKE_CANDIDATE_DEFENSE: dict[tuple[str, str], float] = {("FK101", "SS"): 1.0}
+
+
+def fake_candidates() -> pd.DataFrame:
+    """`candidates` 的假資料。`value_per_pa` 只有沒有 projections 的人才填（人工假設）。"""
+    return pd.DataFrame(
+        [
+            ("FK101", "假二軍游擊", "SS;2B", "record", None, "假資料：二軍守備型游擊"),
+            (
+                "X-002",
+                "假外部外野手",
+                "LF;RF",
+                "assumed",
+                0.020,
+                "假資料：外部自由球員，守位與能力為假設",
+            ),
+            (
+                "X-003",
+                "假外部工具人",
+                "2B;3B;SS",
+                "assumed",
+                0.008,
+                "假資料：外部工具人，守位與能力為假設",
+            ),
+        ],
+        columns=["candidate_id", "name", "positions", "positions_source", "value_per_pa", "note"],
+    )
+
+
+def fake_candidate_fielding() -> pd.DataFrame:
+    """有紀錄的候選人的 `fielding` 假資料，格式同 `fake_fielding`。"""
+    rows = []
+    for pid, positions in FAKE_CANDIDATE_FIELDING.items():
+        for position, games_by_season in positions.items():
+            for season, games in zip(_SEASONS, games_by_season, strict=True):
+                if games:
+                    rows.append(
+                        {
+                            "cutoff_date": FAKE_CUTOFF_DATE,
+                            "player_id": pid,
+                            "team_id": FAKE_TEAM_ID,
+                            "season": season,
+                            "position": position,
+                            "games": games,
+                            "pa_fielded": games * 4,
+                            "starts": games * 85 // 100,
+                        }
+                    )
+    return pd.DataFrame(rows)
+
+
 def write_fake_data(root: Path) -> dict[str, Path]:
     """把假資料寫到 `root`（通常是 `data/processed/fake/`），回傳各表的路徑。"""
     paths = {

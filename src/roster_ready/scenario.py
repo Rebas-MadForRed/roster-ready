@@ -37,6 +37,11 @@ class Inputs:
     overrides: pd.DataFrame | None = None
     is_fake: bool = False
     label: str = ""
+    # 人工假設的守位（補強候選人 `positions_source = assumed`），{player_id: (守位, ...)}。
+    # 套在紀錄資格之後；DH 依 `rule.dh_all_fielders`。
+    assumed_positions: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # 補強候選人表（資料交接約定 3.6）；有紀錄者的 fielding、projections、守備分數放在上面各表中。
+    candidates: pd.DataFrame | None = None
 
     @property
     def roster(self) -> list[str]:
@@ -51,11 +56,23 @@ def fake_inputs(root: Path = ROOT) -> Inputs:
     """B 線開發用的假資料名單（`fake_data`），資格門檻讀 `config/eligibility.toml`。"""
     from roster_ready import fake_data
 
+    defense = fake_data.fake_defense()
+    # 候選人沒有資料的守位留空（NaN），補強比較會以 0 代理並標示缺資料。
+    extra = pd.DataFrame(
+        float("nan"), index=list(fake_data.FAKE_CANDIDATE_VALUE_PER_PA), columns=defense.columns
+    )
+    for (pid, pos), value in fake_data.FAKE_CANDIDATE_DEFENSE.items():
+        extra.at[pid, pos] = value
     return Inputs(
         players=fake_data.fake_players(),
-        fielding=fake_data.fake_fielding(),
-        value_per_pa=fake_data.fake_value_per_pa(),
-        defense=fake_data.fake_defense(),
+        fielding=pd.concat(
+            [fake_data.fake_fielding(), fake_data.fake_candidate_fielding()], ignore_index=True
+        ),
+        value_per_pa=pd.concat(
+            [fake_data.fake_value_per_pa(), pd.Series(fake_data.FAKE_CANDIDATE_VALUE_PER_PA)]
+        ),
+        defense=pd.concat([defense, extra]),
+        candidates=fake_data.fake_candidates(),
         a=fake_data.FAKE_PA_PER_GAME,
         rule=eligibility.load_rule(root / "config/eligibility.toml"),
         is_fake=True,
@@ -141,16 +158,9 @@ class Report:
         if not (self.healthy.feasible and self.outage.feasible):
             return []
         pick = (lambda p: p.weighted) if weighted else (lambda p: p.pure)  # noqa: E731
-        before = {pid: pos for pos, pid in pick(self.healthy).best.assignment.items()}
-        after = {pid: pos for pos, pid in pick(self.outage).best.assignment.items()}
-        absent = set(self.scenario.absent)
-        out = []
-        for pid in [*before, *(p for p in after if p not in before)]:
-            b, a = before.get(pid, ""), after.get(pid, "")
-            if b != a:
-                out.append(Move(pid, b, a, pid in absent))
-        order = {pos: i for i, pos in enumerate(POSITIONS)}
-        return sorted(out, key=lambda m: order.get(m.after or m.before, 99))
+        return diff_moves(
+            pick(self.healthy).best, pick(self.outage).best, absent=self.scenario.absent
+        )
 
     def cost(self, weighted: bool = True) -> dict[str, float] | None:
         """缺陣代價（每場）：進攻只計 a × value_per_pa；守備偏好分另列。無解時為 None。"""
@@ -184,6 +194,39 @@ class Report:
         )
 
 
+def diff_moves(before: sv.Lineup, after: sv.Lineup, absent: Iterable[str] = ()) -> list[Move]:
+    """兩套配置之間每位球員的變動，依變動後（或原本）的守位排序。"""
+    b_pos = {pid: pos for pos, pid in before.assignment.items()}
+    a_pos = {pid: pos for pos, pid in after.assignment.items()}
+    absent = set(absent)
+    out = []
+    for pid in [*b_pos, *(p for p in a_pos if p not in b_pos)]:
+        b, a = b_pos.get(pid, ""), a_pos.get(pid, "")
+        if b != a:
+            out.append(Move(pid, b, a, pid in absent))
+    order = {pos: i for i, pos in enumerate(POSITIONS)}
+    return sorted(out, key=lambda m: order.get(m.after or m.before, 99))
+
+
+def eligibility_matrix(inputs: Inputs) -> tuple[eligibility.EligibilityResult, pd.DataFrame]:
+    """紀錄資格（含人工覆寫）的結果，以及再套上人工假設守位後的「球員 × 九席」矩陣。"""
+    result = eligibility.build_eligibility(
+        inputs.fielding, inputs.roster, inputs.rule, inputs.overrides
+    )
+    elig = result.matrix()
+    for pid, positions in inputs.assumed_positions.items():
+        bad = sorted(set(positions) - set(FIELD_POSITIONS))
+        if bad:
+            raise ValueError(f"{pid} 的假設守位不合法 {bad}")
+        if pid not in elig.index:
+            raise ValueError(f"假設守位的球員 {pid} 不在名單中")
+        for pos in positions:
+            elig.at[pid, pos] = True
+        if inputs.rule.dh_all_fielders:
+            elig.at[pid, "DH"] = True
+    return result, elig
+
+
 def _plan(inputs: Inputs, elig: pd.DataFrame, allowed, scenario, unavailable) -> Plan:
     # 缺陣的人不能固定先發：只保留仍可上場者的固定守位。
     off = set(unavailable)
@@ -206,8 +249,7 @@ def run(inputs: Inputs, scenario: Scenario) -> Report:
     roster = inputs.roster
     _check_players(roster, scenario.unavailable, "不可用")
     _check_players(roster, scenario.absent, "缺陣")
-    result = eligibility.build_eligibility(inputs.fielding, roster, inputs.rule, inputs.overrides)
-    elig = result.matrix()
+    result, elig = eligibility_matrix(inputs)
     starts = coach.starts_by_position(inputs.fielding, roster, inputs.rule.seasons)
     allowed = coach.coach_allowed(starts, scenario.min_starts)
     healthy = _plan(inputs, elig, allowed, scenario, scenario.unavailable)
