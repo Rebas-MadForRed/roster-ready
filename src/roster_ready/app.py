@@ -13,7 +13,7 @@ import dataclasses
 import pandas as pd
 import streamlit as st
 
-from roster_ready import coach, scenario
+from roster_ready import coach, reinforcement, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import (
     BELOW_THRESHOLD,
@@ -261,7 +261,14 @@ def highlight_changes(frame: pd.DataFrame) -> pd.DataFrame:
     return styles
 
 
-def outage_tab(inputs: scenario.Inputs, sc: scenario.Scenario, unavailable) -> None:
+def outage_tab(inputs: scenario.Inputs, sc: scenario.Scenario, unavailable) -> tuple[str, ...]:
+    """缺陣測試分頁；回傳選定的缺陣球員，給補強比較沿用。"""
+    absent = absent_picker(inputs, unavailable)
+    outage_body(inputs, dataclasses.replace(sc, absent=absent))
+    return absent
+
+
+def absent_picker(inputs: scenario.Inputs, unavailable) -> tuple[str, ...]:
     names = inputs.names
     choices = [p for p in inputs.roster if p not in unavailable]
     absent = st.multiselect(
@@ -271,7 +278,11 @@ def outage_tab(inputs: scenario.Inputs, sc: scenario.Scenario, unavailable) -> N
         format_func=lambda p: f"{names[p]}（{p}）",
         key="absent",
     )
-    sc = dataclasses.replace(sc, absent=tuple(absent))
+    return tuple(absent)
+
+
+def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
+    names = inputs.names
     report = scenario.run(inputs, sc)
     if not report.healthy.feasible:
         show_infeasible(report.healthy.pure, names, "健康基準")
@@ -412,6 +423,200 @@ def flip_section(report: scenario.Report) -> None:
         st.caption(f"權重 {p.w:.4f} 這一點：{names[p.lineup.assignment[pos]]} 同分。")
 
 
+# --- 補強比較 ---
+
+GAP_STYLE = "background-color: rgba(255, 196, 0, 0.25)"
+
+
+def candidate_label(info: reinforcement.CandidateInfo) -> str:
+    tags = []
+    if info.positions_assumed:
+        tags.append("守位假設")
+    if info.value_assumed:
+        tags.append("能力假設")
+    return f"{info.name}（{info.candidate_id}）" + (f"〔{'、'.join(tags)}〕" if tags else "")
+
+
+def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
+    names = inputs.names
+    if inputs.candidates is None or inputs.candidates.empty:
+        st.info("沒有補強候選人資料（data/manual/candidates.csv）。")
+        return
+    table = reinforcement.validate_candidates(inputs.candidates)
+    who = "、".join(names[p] for p in sc.absent) or "（未選缺陣球員，與健康名單比較）"
+    st.caption(f"情境沿用「缺陣測試」與側欄設定。缺陣：{who}。每位候選人分別加入名單後重新求解。")
+
+    chosen = st.multiselect(
+        "比較哪些候選人",
+        list(table["candidate_id"]),
+        default=list(table["candidate_id"]),
+        format_func=lambda c: f"{table.set_index('candidate_id').at[c, 'name']}（{c}）",
+        key="candidates",
+    )
+    if not chosen:
+        st.info("請至少選一位候選人。")
+        return
+    result = reinforcement.compare(inputs, sc, inputs.candidates, chosen)
+
+    candidates_section(result)
+    mode = st.segmented_control(
+        "比較依據",
+        ["加權", "純打擊"],
+        default="加權",
+        key="reinforce_mode",
+        format_func=lambda m: "目前教練設定（加權）" if m == "加權" else "純打擊",
+        required=True,
+    )
+    weighted = mode != "純打擊"
+    summary_section(result, weighted)
+    detail_section(result, weighted)
+
+
+def candidates_section(result: reinforcement.Comparison) -> None:
+    st.subheader("候選人")
+    rows = []
+    a = result.base.report.inputs.a
+    for opt in result.options:
+        c = opt.candidate
+        rows.append(
+            {
+                "候選人": f"{c.name}（{c.candidate_id}）",
+                "可守守位": "、".join(c.eligible_positions) or "（只能 DH）",
+                "守位來源": "假設" if c.positions_assumed else "紀錄",
+                "進攻價值（每場）": c.value_per_pa * a,
+                "能力來源": "假設" if c.value_assumed else "模型",
+                "備註": c.note,
+            }
+        )
+    st.dataframe(
+        pd.DataFrame(rows),
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "進攻價值（每場）": st.column_config.NumberColumn(format="%+.3f"),
+        },
+    )
+    for opt in result.options:
+        c = opt.candidate
+        if c.listed_not_eligible:
+            listed = "、".join(c.listed_not_eligible)
+            st.caption(
+                f"{c.name}：候選人表列出的 {listed} 沒有資格（紀錄未達門檻或人工移除），不排。"
+            )
+        if c.defense_missing:
+            st.caption(
+                f"{c.name}：{'、'.join(c.defense_missing)} 沒有守備信任分數，以 0（平均）代理。"
+            )
+
+
+def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
+    st.subheader("比較")
+    if not result.base.feasible:
+        st.error("不補強時九席排不滿。下表標出哪些候選人能補上缺口。")
+    summary = result.summary(weighted)
+    labels = ["不補強"] + [candidate_label(o.candidate) for o in result.options]
+    rows = []
+    for label, (_, r), opt in zip(
+        labels, summary.iterrows(), (result.base, *result.options), strict=True
+    ):
+        if not r["feasible"]:
+            rows.append({"選項": label, "先發守位": "九席排不滿"})
+            continue
+        if opt.candidate is None:
+            where = "—"
+        else:
+            where = r["starts_at"] if isinstance(r["starts_at"], str) else "不先發"
+            if r["fills_gap"]:
+                where += "（補上缺口）"
+        rows.append(
+            {
+                "選項": label,
+                "先發守位": where,
+                "進攻（每場）": r["batting"],
+                "相較不補強": r["recovered"],
+                "距健康基準": r["gap_to_healthy"],
+                "守備偏好分": r["preference"],
+                "移防人數": r["moves"],
+            }
+        )
+    frame = pd.DataFrame(rows)
+    best = next((i for i, o in enumerate(result.options, start=1) if o.feasible), None)
+    if best is not None and weighted:
+        frame.loc[best, "選項"] = "★ " + frame.loc[best, "選項"]
+    number = st.column_config.NumberColumn(format="%+.3f")
+    st.dataframe(
+        frame,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "進攻（每場）": number,
+            "相較不補強": number,
+            "距健康基準": number,
+            "守備偏好分": number,
+        },
+    )
+    if weighted:
+        st.caption(
+            "依目前教練設定的配置分數排序，★ 為最高。進攻只計 a × value_per_pa（每場得分）；"
+            "守備偏好分是教練偏好，不是少失分，不和進攻相加。"
+        )
+    else:
+        st.caption("純打擊：只看進攻排出的陣容；排序仍依加權配置分數，方便和上面對照。")
+
+
+def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
+    st.subheader("單一候選人細節")
+    options = {o.candidate.candidate_id: o for o in result.options}
+    cid = st.selectbox(
+        "看哪一位",
+        list(options),
+        format_func=lambda c: candidate_label(options[c].candidate),
+        key="reinforce_detail",
+    )
+    opt = options[cid]
+    names = {**result.base.report.names, cid: opt.candidate.name}
+    if not opt.feasible:
+        show_infeasible(opt.plan.pure, names, "加入後")
+        return
+    after = opt.lineup(weighted)
+    where = opt.position_of_candidate(weighted)
+    if where is None:
+        why = reinforcement.not_starting_reason(opt, weighted)
+        st.info(f"在目前設定下，{opt.candidate.name} 不會先發：{why}。")
+    else:
+        st.success(f"{opt.candidate.name} 先發守 {pos_label(where)}。")
+    if not result.base.feasible:
+        frame = pd.DataFrame(
+            {"補強後": {pos_label(p): names[after.assignment[p]] for p in POSITIONS}}
+        )
+        st.dataframe(frame, width="stretch")
+        return
+    before = result.base.lineup(weighted)
+    frame = pd.DataFrame(
+        {
+            "不補強": {pos_label(p): names[before.assignment[p]] for p in POSITIONS},
+            "補強後": {pos_label(p): names[after.assignment[p]] for p in POSITIONS},
+        }
+    )
+
+    def mark(f: pd.DataFrame) -> pd.DataFrame:
+        styles = pd.DataFrame("", index=f.index, columns=f.columns)
+        styles.loc[f["補強後"] != f["不補強"], "補強後"] = GAP_STYLE
+        return styles
+
+    st.dataframe(frame.style.apply(mark, axis=None), width="stretch")
+    lines = []
+    for m in scenario.diff_moves(before, after):
+        who = names[m.player_id]
+        if not m.before:
+            lines.append(f"- {who} 進入先發，守 {m.after}")
+        elif not m.after:
+            lines.append(f"- {who} 退出先發（原守 {m.before}）")
+        else:
+            lines.append(f"- {who}：{m.before} → {m.after}")
+    st.markdown("\n".join(lines) if lines else "陣容不變。")
+
+
 # --- 主程式 ---
 
 
@@ -425,12 +630,13 @@ def main() -> None:
     levels, gates = coach_sidebar(scale, settings)
     st.sidebar.caption("資料來源：Rebas Open Data（ODC-By 1.0）。")
 
-    roster, outage = st.tabs(["名單設定", "缺陣測試"])
+    roster, outage, reinforce = st.tabs(["名單設定", "缺陣測試", "補強比較"])
     with roster:
         unavailable, fixed, conflicts = roster_tab(inputs)
     if conflicts:
-        with outage:
-            st.error("名單設定的固定先發有衝突，請先修正。")
+        for tab in (outage, reinforce):
+            with tab:
+                st.error("名單設定的固定先發有衝突，請先修正。")
         return
     sc = scenario.Scenario(
         levels=levels,
@@ -442,7 +648,9 @@ def main() -> None:
     with roster:
         eligibility_section(scenario.run(inputs, sc))
     with outage:
-        outage_tab(inputs, sc, unavailable)
+        absent = outage_tab(inputs, sc, unavailable)
+    with reinforce:
+        reinforcement_tab(inputs, dataclasses.replace(sc, absent=absent))
 
 
 main()
