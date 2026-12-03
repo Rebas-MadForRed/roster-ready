@@ -2,20 +2,22 @@
 
 啟動：`uv run streamlit run src/roster_ready/app.py`
 
-三個畫面：名單設定、缺陣測試（含純打擊／加權並列與翻轉區間）、補強比較。理由卡（#23）
-之後加入。計算都在 `scenario.py`、`reinforcement.py`，這裡只處理輸入與呈現。
+三個畫面：名單設定、缺陣測試（含純打擊／加權並列、球場圖與翻轉區間）、補強比較。理由卡（#23）
+之後加入。點球場圖上的球員會開球員資訊視窗。計算都在 `scenario.py`、`reinforcement.py`，
+這裡只處理輸入與呈現。
 外觀是 Apple 風格：主題在 `.streamlit/config.toml`，config 做不到的部分在 `theme.css`。
 """
 
 from __future__ import annotations
 
 import dataclasses
+import html
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-from roster_ready import charts, coach, reinforcement, scenario
+from roster_ready import charts, coach, fake_data, player, reinforcement, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import (
     BELOW_THRESHOLD,
@@ -75,6 +77,11 @@ def load_inputs() -> scenario.Inputs:
 @st.cache_data
 def load_settings() -> tuple[coach.LevelScale, dict[str, coach.CoachSettings]]:
     return coach.load_level_scale(LEVELS_FILE), coach.load_all_settings(SETTINGS_DIR)
+
+
+def jersey_numbers(inputs: scenario.Inputs) -> dict[str, int]:
+    """背號頭像用的背號。真實資料的背號來源還沒定，沒有背號時頭像顯示人形。"""
+    return dict(fake_data.FAKE_JERSEY_NO) if inputs.is_fake else {}
 
 
 def pos_label(pos: str) -> str:
@@ -303,10 +310,13 @@ def outage_tab(inputs: scenario.Inputs, sc: scenario.Scenario, unavailable) -> t
 def absent_picker(inputs: scenario.Inputs, unavailable) -> tuple[str, ...]:
     names = inputs.names
     choices = [p for p in inputs.roster if p not in unavailable]
+    if "absent" not in st.session_state:
+        st.session_state["absent"] = [p for p in ("FK005",) if p in choices]
+    # 名單上改成不可用的人不能再選；球員資訊視窗加進來的人也要在選項內
+    st.session_state["absent"] = [p for p in st.session_state["absent"] if p in choices]
     absent = st.multiselect(
         "模擬哪些球員缺陣",
         choices,
-        default=[p for p in ("FK005",) if p in choices],
         format_func=lambda p: f"{names[p]}（{p}）",
         key="absent",
     )
@@ -350,24 +360,44 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
         help="w × 守備信任分數，代表教練偏好，不是預估少失分；不和進攻相加。",
     )
 
+    # 球場圖固定 600px 寬；空間不夠時移防鏈自動換到下一行，不壓縮球場圖
+    row = st.container(horizontal=True, wrap=True, gap="medium", key="outage_field_row")
+    left, right = row.container(width=charts.FIELD_WIDTH), row.container(width=320)
+    with left:
+        st.subheader("缺陣後的守備位置")
+        depth = report.depth()
+        field_section(
+            "outage_field",
+            report.healthy.weighted.best.assignment,
+            report.outage.weighted.best,
+            report,
+            single_points=tuple(depth.loc[depth["single_point"], "position"]),
+            base_label="健康基準",
+            label="缺陣後加權推薦的守備位置",
+        )
+    with right:
+        moves_section(report)
+        diff = coach.compare(report.outage.pure.best, report.outage.weighted.best)
+        if diff.same:
+            st.info("在目前的教練設定下，加權推薦和純打擊相同。", icon=ICON_INFO)
+        else:
+            parts = [
+                f"{pos} 純打擊排 {names[a]}，加權改排 {names[b]}" for pos, a, b in diff.changed
+            ]
+            st.info("加權與純打擊的差異：" + "；".join(parts) + "。", icon=ICON_INFO)
+
     st.subheader("陣容比較")
     st.caption("淡藍底：和健康基準不同；粗體：純打擊與加權推薦不同的守位。")
     frame = lineup_table(report)
     st.dataframe(frame.style.apply(highlight_changes, axis=None), width="stretch")
-    diff = coach.compare(report.outage.pure.best, report.outage.weighted.best)
-    if diff.same:
-        st.info("在目前的教練設定下，加權推薦和純打擊相同。", icon=ICON_INFO)
-    else:
-        parts = [f"{pos} 純打擊排 {names[a]}，加權改排 {names[b]}" for pos, a, b in diff.changed]
-        st.info("加權與純打擊的差異：" + "；".join(parts) + "。", icon=ICON_INFO)
 
-    moves_section(report)
     depth_section(report)
     flip_section(report)
 
 
 def moves_section(report: scenario.Report) -> None:
-    st.subheader("移防鏈（健康基準 → 缺陣後，加權推薦）")
+    st.subheader("移防鏈")
+    st.caption("健康基準 → 缺陣後，加權推薦。")
     names = report.names
     lines = []
     for m in report.moves(weighted=True):
@@ -381,6 +411,142 @@ def moves_section(report: scenario.Report) -> None:
         else:
             lines.append(f"- {who}：{m.before} → {m.after}")
     st.container(key="moves").markdown("\n".join(lines) if lines else "陣容不變。")
+
+
+def field_section(
+    key: str,
+    base: dict[str, str],
+    now: sv.Lineup,
+    report: scenario.Report,
+    *,
+    single_points: tuple[str, ...] = (),
+    base_label: str,
+    label: str,
+    candidate: reinforcement.CandidateInfo | None = None,
+) -> None:
+    """球場圖（設計系統 FieldDiagram）。點守位或缺陣註記開球員資訊視窗。
+
+    圖表的選取狀態會一直留著，所以每次點選後換一個 key（nonce），讓下一次點同一人也能再開。
+    """
+    names = dict(report.names)
+    if candidate is not None:
+        names[candidate.candidate_id] = candidate.name
+    data = charts.field_data(base, now.assignment, names, report.scenario.absent, single_points)
+    nonce = st.session_state.get(f"{key}_nonce", 0)
+    chart_key = f"{key}_{nonce}"
+
+    def picked() -> None:
+        chosen = st.session_state[chart_key].selection.get("player") or []
+        if chosen:
+            st.session_state["sheet"] = (key, chosen[0]["player_id"])
+            st.session_state[f"{key}_nonce"] = nonce + 1
+
+    st.altair_chart(
+        charts.field_chart(data, label),
+        key=chart_key,
+        on_select=picked,
+        selection_mode="player",
+        width="content",
+    )
+    legend = [f"淡藍底：和{base_label}不同"]
+    if not data["heads"].empty:
+        legend.append("箭頭：移防")
+    if not data["notes"].empty:
+        legend.append("灰字：缺陣（原守此位）")
+    if single_points:
+        legend.append("⚠：只剩一人能守")
+    legend.append("點球員看資訊")
+    st.caption("；".join(legend) + "。")
+
+    sheet = st.session_state.get("sheet")
+    if sheet and sheet[0] == key:
+        del st.session_state["sheet"]
+        info = player.profile(report, sheet[1], now, jersey_numbers(report.inputs), candidate)
+        player_dialog(info, sheet[1] not in report.scenario.unavailable)
+
+
+def avatar_html(info: player.Profile) -> str:
+    """背號頭像（設計系統 Avatar）：照片來源確定前的佔位；沒有背號時顯示人形。"""
+    if info.jersey_no is None:
+        inner = (
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" '
+            'stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/>'
+            '<path d="M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6"/></svg>'
+        )
+        label = f"{info.name}，沒有背號"
+    else:
+        inner = f'<span class="n">{info.jersey_no}</span>'
+        label = f"{info.name}，背號 {info.jersey_no}"
+    sub = (f"背號 {info.jersey_no}・" if info.jersey_no is not None else "") + info.player_id
+    return (
+        '<div class="rr-who">'
+        f'<span class="rr-avatar" role="img" aria-label="{html.escape(label)}">{inner}</span>'
+        f'<div><p class="role">{html.escape(info.role)}</p>'
+        f'<p class="name">{html.escape(info.name)}</p>'
+        f'<p class="sub">{html.escape(sub)}</p></div></div>'
+    )
+
+
+def set_absent(player_id: str, on: bool) -> None:
+    current = list(st.session_state.get("absent", []))
+    if on and player_id not in current:
+        current.append(player_id)
+    if not on:
+        current = [p for p in current if p != player_id]
+    st.session_state["absent"] = current
+
+
+@st.dialog("球員資訊")
+def player_dialog(info: player.Profile, can_simulate: bool) -> None:
+    """球員資訊視窗（設計系統 PlayerSheet）。只列已經算好的數字，不另外估計。"""
+    st.html(avatar_html(info))
+    rows = [
+        ("進攻（每場，相對聯盟平均）", f"{info.offense_per_game:+.3f}（{info.offense_source}）")
+    ]
+    if info.position and info.position != "DH":
+        trust = (
+            "沒有資料（以 0 代理）"
+            if info.defense_trust is None
+            else f"{info.defense_trust:+.1f} SD（模型）"
+        )
+        rows.append((f"{info.position} 守備信任", trust))
+        rows.append((f"{info.position} 目前設定", info.level or "—"))
+    with st.container(key="sheet_facts", gap=None):
+        for k, v in rows:
+            st.markdown(
+                f"<span>{html.escape(k)}</span><b>{html.escape(v)}</b>", unsafe_allow_html=True
+            )
+    st.markdown("**可守守位**")
+    if info.eligible:
+        frame = pd.DataFrame(
+            {
+                "守位": [
+                    r.position + ("（今天）" if r.position == info.position else "")
+                    for r in info.eligible
+                ],
+                "累計先發": [r.starts for r in info.eligible],
+                "來源": [r.source for r in info.eligible],
+            }
+        )
+        st.dataframe(
+            frame,
+            hide_index=True,
+            width="stretch",
+            column_config={"累計先發": st.column_config.NumberColumn(format="%d 場")},
+        )
+    else:
+        st.caption("沒有守位資格（只能 DH）。")
+    if info.is_candidate:
+        if info.note:
+            st.caption(info.note)
+        return
+    if info.role == "缺陣":
+        if st.button("取消缺陣", on_click=set_absent, args=(info.player_id, False)):
+            st.rerun()
+    elif can_simulate:
+        if st.button("模擬他缺陣", on_click=set_absent, args=(info.player_id, True)):
+            st.rerun()
+        st.caption("會加到「缺陣測試」的缺陣名單，補強比較也沿用。")
 
 
 def depth_section(report: scenario.Report) -> None:
@@ -629,6 +795,19 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
         st.dataframe(frame, width="stretch")
         return
     before = result.base.lineup(weighted)
+    row = st.container(horizontal=True, wrap=True, gap="medium", key="detail_field_row")
+    left, right = row.container(width=charts.FIELD_WIDTH), row.container(width=320)
+    with left:
+        field_section(
+            "detail_field",
+            before.assignment,
+            after,
+            opt.report,
+            base_label="不補強",
+            label=f"補強後（{opt.candidate.name}）的守備位置",
+            candidate=opt.candidate,
+        )
+    right.markdown("**移防**")
     frame = pd.DataFrame(
         {
             "不補強": {pos_label(p): names[before.assignment[p]] for p in POSITIONS},
@@ -641,7 +820,6 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
         styles.loc[f["補強後"] != f["不補強"], "補強後"] = CHANGED_BG
         return styles
 
-    st.dataframe(frame.style.apply(mark, axis=None), width="stretch")
     lines = []
     for m in scenario.diff_moves(before, after):
         who = names[m.player_id]
@@ -651,7 +829,8 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
             lines.append(f"- {who} 退出先發（原守 {m.before}）")
         else:
             lines.append(f"- {who}：{m.before} → {m.after}")
-    st.container(key="detail_moves").markdown("\n".join(lines) if lines else "陣容不變。")
+    right.container(key="detail_moves").markdown("\n".join(lines) if lines else "陣容不變。")
+    st.dataframe(frame.style.apply(mark, axis=None), width="stretch")
 
 
 # --- 主程式 ---

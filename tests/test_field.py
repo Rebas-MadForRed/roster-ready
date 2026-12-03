@@ -1,0 +1,171 @@
+"""球場圖（`charts.field_data`／`field_chart`）、球員資訊（`player.profile`）與畫面上的球員視窗。"""
+
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from roster_ready import charts, coach, fake_data, player, reinforcement, scenario
+from roster_ready.eligibility import POSITIONS
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def inputs():
+    return scenario.fake_inputs(ROOT)
+
+
+@pytest.fixture(scope="module")
+def sc():
+    scale = coach.load_level_scale(ROOT / "config/coach_levels.toml")
+    levels = coach.load_settings(ROOT / "config/coach_settings/example_balanced.toml").level
+    return scenario.Scenario(dict(levels), scale, absent=("FK005",))
+
+
+@pytest.fixture(scope="module")
+def report(inputs, sc):
+    return scenario.run(inputs, sc)
+
+
+# --- 球場圖資料 ---
+
+
+def test_field_marks_changed_seat_and_absent_player(report):
+    base = report.healthy.weighted.best.assignment
+    now = report.outage.weighted.best.assignment
+    data = charts.field_data(base, now, report.names, report.scenario.absent)
+    pills = data["pills"].set_index("position")
+    assert list(pills.index) == list(POSITIONS)
+    # 假游擊缺陣後只有 SS 換人；淡藍底只在那一席
+    changed = [p for p in POSITIONS if base[p] != now[p]]
+    assert changed == ["SS"]
+    assert list(pills.index[pills["state"] == "changed"]) == changed
+    assert pills.at["SS", "player_id"] == now["SS"]
+    # 缺陣註記寫在原守位下方，可點的 player_id 是缺陣的人
+    notes = data["notes"]
+    assert list(notes["position"]) == ["SS"]
+    assert list(notes["player_id"]) == ["FK005"]
+    assert notes["name"].iloc[0] == "假游擊 缺陣"
+    # 從板凳進來的人不畫箭頭
+    assert data["arrows"].empty and data["heads"].empty
+
+
+def test_field_draws_arrow_only_for_position_changes(report):
+    base = dict(report.healthy.weighted.best.assignment)
+    now = dict(base)
+    now["RF"], now["LF"] = base["LF"], "FK011"
+    assert charts.field_moves(base, now) == [(base["LF"], "LF", "RF")]
+    data = charts.field_data(base, now, report.names)
+    assert list(data["heads"]["player_id"]) == [base["LF"]]
+    # 箭頭的點不進到兩端的膠囊裡
+    for x, y in zip(data["arrows"]["x"], data["arrows"]["y"], strict=True):
+        for pos in ("LF", "RF"):
+            cx, cy = charts.FIELD_XY[pos]
+            assert abs(x - cx) > 50 or abs(y - cy) > charts.PILL_H / 2
+
+
+def test_field_empty_seat_and_single_point(report):
+    base = report.healthy.weighted.best.assignment
+    now = {**base, "SS": None}
+    data = charts.field_data(base, now, report.names, single_points=("2B", "DH"))
+    pills = data["pills"].set_index("position")
+    assert pills.at["SS", "state"] == "empty"
+    assert pills.at["SS", "name"] == charts.EMPTY_LABEL
+    assert pills.at["SS", "player_id"] == ""
+    # DH 不標單點依賴
+    assert len(data["badges"]) == 1
+
+
+def test_field_pill_fits_long_name(report):
+    base = report.healthy.weighted.best.assignment
+    data = charts.field_data(base, base, {**report.names, base["DH"]: "很長很長的名字六字"})
+    dh = data["pills"].set_index("position").loc["DH"]
+    width_px = (dh["x2"] - dh["x1"]) * charts.FIELD_K
+    assert width_px >= charts.text_width("很長很長的名字六字", 17)
+
+
+def test_field_chart_has_click_selection(report):
+    base = report.healthy.weighted.best.assignment
+    data = charts.field_data(base, report.outage.weighted.best.assignment, report.names, ("FK005",))
+    spec = charts.field_chart(data).to_dict()
+    params = spec.get("params", []) + [
+        p for layer in spec["layer"] for p in layer.get("params", [])
+    ]
+    assert [p["name"] for p in params] == ["player"]
+    assert params[0]["select"]["fields"] == ["player_id"]
+    assert spec["width"] == charts.FIELD_WIDTH
+    # 點選層在最上面，涵蓋九個有人的膠囊與缺陣註記
+    hits = spec["datasets"][spec["layer"][-1]["data"]["name"]]
+    assert sorted(h["player_id"] for h in hits) == sorted([*data["pills"]["player_id"], "FK005"])
+
+
+# --- 球員資訊 ---
+
+
+def test_profile_starter_absent_bench(report):
+    now = report.outage.weighted.best
+    starter = player.profile(report, "FK007", now, fake_data.FAKE_JERSEY_NO)
+    assert starter.role == "先發 SS"
+    assert starter.jersey_no == 13
+    assert starter.defense_trust == pytest.approx(0.6)
+    assert starter.level == "重守備"  # 平衡（範例）的 SS
+    assert starter.offense_per_game == pytest.approx(-0.005 * 4.2)
+    assert [r.position for r in starter.eligible] == ["2B", "3B", "SS"]
+    assert all(r.source == "紀錄" and r.starts for r in starter.eligible)
+
+    absent = player.profile(report, "FK005", now)
+    assert absent.role == "缺陣" and absent.position is None and absent.jersey_no is None
+    assert absent.defense_trust is None and absent.level is None
+
+    bench = player.profile(report, "FK014", now)
+    assert bench.role == "板凳"
+    assert bench.eligible == ()  # 假新人沒有守備紀錄，只能 DH
+
+
+def test_profile_candidate_uses_candidate_table(inputs, sc):
+    result = reinforcement.compare(inputs, sc, inputs.candidates)
+    opt = next(o for o in result.options if o.candidate.candidate_id == "X-002")
+    info = player.profile(opt.report, "X-002", opt.lineup(), {}, opt.candidate)
+    assert info.role == "補強候選人"
+    assert info.offense_source == "假設"
+    assert info.jersey_no is None
+    assert {r.source for r in info.eligible} == {"假設"}
+    assert all(r.starts is None for r in info.eligible)
+
+
+# --- 畫面 ---
+
+
+def app() -> AppTest:
+    return AppTest.from_file(str(ROOT / "src/roster_ready/app.py"), default_timeout=60)
+
+
+def test_app_opens_player_dialog_and_simulates_absence():
+    at = app().run()
+    assert not at.exception
+    assert at.multiselect(key="absent").value == ["FK005"]
+    # 點球場圖等同設定 sheet；視窗打開後按「模擬他缺陣」
+    at.session_state["sheet"] = ("outage_field", "FK007")
+    at.run()
+    assert not at.exception
+    assert any("會加到「缺陣測試」" in c.value for c in at.caption)
+    at.button[0].click().run()
+    assert not at.exception
+    assert at.multiselect(key="absent").value == ["FK005", "FK007"]
+
+
+def test_app_dialog_offers_undo_for_absent_player():
+    at = app().run()
+    at.session_state["sheet"] = ("outage_field", "FK005")
+    at.run()
+    assert not at.exception
+    assert [b.label for b in at.button] == ["取消缺陣"]
+    at.button[0].click().run()
+    assert at.multiselect(key="absent").value == []
+
+
+def test_jersey_numbers_cover_fake_roster(inputs):
+    numbers = fake_data.FAKE_JERSEY_NO
+    assert set(inputs.roster) <= set(numbers)
+    assert len(set(numbers.values())) == len(numbers)  # 背號不重複
