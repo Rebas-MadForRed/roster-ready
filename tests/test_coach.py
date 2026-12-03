@@ -28,14 +28,26 @@ def eligible(table: dict[str, str]) -> pd.DataFrame:
 def test_example_settings_load_and_map_to_weights():
     scale = coach.load_level_scale(ROOT / "config/coach_levels.toml")
     assert scale.is_example
-    assert dict(scale.weights) == {"batting": 0.0, "balanced": 0.03, "defense": 0.06}
+    assert dict(scale.weights) == {"offense": 0.0, "balanced": 0.03, "defense": 0.06}
     settings = coach.load_all_settings(ROOT / "config/coach_settings")
-    assert set(settings) == {"batting_first", "balanced", "defense_first"}
-    expected = {"batting_first": 0.0, "balanced": 0.03, "defense_first": 0.06}
-    for sid, w in expected.items():
+    assert set(settings) == {"example_offense", "example_balanced", "example_defense"}
+    # 資料交接約定 3.8 的範例設定表
+    expected = {
+        "example_offense": dict.fromkeys(FIELD_POSITIONS, "offense"),
+        "example_balanced": dict.fromkeys(FIELD_POSITIONS, "offense")
+        | {"C": "defense", "SS": "defense", "2B": "balanced", "CF": "balanced"},
+        "example_defense": dict.fromkeys(FIELD_POSITIONS, "offense")
+        | {"C": "defense", "SS": "defense", "2B": "defense", "CF": "defense"}
+        | {"3B": "balanced", "RF": "balanced"},
+    }
+    for sid, levels in expected.items():
         assert settings[sid].is_example
-        assert settings[sid].weights(scale) == dict.fromkeys(FIELD_POSITIONS, w)
-        assert settings[sid].min_starts == {}
+        assert dict(settings[sid].level) == levels
+        assert settings[sid].weights(scale) == {p: scale.weights[lv] for p, lv in levels.items()}
+    assert settings["example_offense"].weights(scale) == dict.fromkeys(FIELD_POSITIONS, 0.0)
+    assert settings["example_offense"].min_starts == {}
+    assert settings["example_balanced"].min_starts == {}
+    assert settings["example_defense"].min_starts == {"C": 10}
 
 
 def test_settings_are_validated():
@@ -48,16 +60,26 @@ def test_settings_are_validated():
         coach.CoachSettings("x", levels, {"SS": 0})
     with pytest.raises(ValueError, match="DH 不設"):
         coach.CoachSettings("x", levels, {"DH": 10})
+    with pytest.raises(ValueError, match="等級必須"):
+        coach.CoachSettings("x", {**levels, "SS": "batting"})  # 契約名稱是 offense
+    with pytest.raises(ValueError, match="setting_id"):
+        coach.CoachSettings("", levels)
+    with pytest.raises(ValueError, match="is_example"):
+        coach.CoachSettings("x", levels, is_example="false")
+    with pytest.raises(ValueError, match="note"):
+        coach.CoachSettings("x", levels, note=123)
     with pytest.raises(ValueError, match="重打擊 ≤ 平衡 ≤ 重守備"):
-        coach.LevelScale({"batting": 0.0, "balanced": 0.07, "defense": 0.06})
+        coach.LevelScale({"offense": 0.0, "balanced": 0.07, "defense": 0.06})
     with pytest.raises(ValueError, match="不可為負"):
-        coach.LevelScale({"batting": -0.01, "balanced": 0.03, "defense": 0.06})
+        coach.LevelScale({"offense": -0.01, "balanced": 0.03, "defense": 0.06})
+    with pytest.raises(ValueError, match="is_example"):
+        coach.LevelScale({"offense": 0.0, "balanced": 0.03, "defense": 0.06}, is_example=1)
 
 
 def test_setting_id_must_match_file_name(tmp_path):
     path = tmp_path / "mine.toml"
     path.write_text(
-        'setting_id = "other"\n[level]\n' + "".join(f'{p} = "batting"\n' for p in FIELD_POSITIONS)
+        'setting_id = "other"\n[level]\n' + "".join(f'{p} = "offense"\n' for p in FIELD_POSITIONS)
     )
     with pytest.raises(ValueError, match="檔名"):
         coach.load_settings(path)
@@ -116,10 +138,10 @@ def test_threshold_causing_infeasibility_is_reported_not_relaxed():
     assert set(feas.reasons("FK004", "SS")) == {sv.MIN_STARTS}
 
 
-def test_batting_first_matches_pure_batting():
+def test_example_offense_matches_pure_batting():
     roster, feas = fake_feasibility(unavailable=["FK005"])
     scale = coach.load_level_scale(ROOT / "config/coach_levels.toml")
-    setting = coach.load_settings(ROOT / "config/coach_settings/batting_first.toml")
+    setting = coach.load_settings(ROOT / "config/coach_settings/example_offense.toml")
     vpa, a = fake_data.fake_value_per_pa(), fake_data.FAKE_PA_PER_GAME
     pure = sv.solve(feas, sv.build_scores(roster, vpa, a)).best
     weighted = sv.solve(
@@ -228,6 +250,23 @@ def test_coincident_lines_within_tolerance_are_listed_as_ties():
     assert {ss_of(seg.lineup), *map(ss_of, seg.ties)} == {"A", "B"}
 
 
+def test_narrow_interval_within_tolerance_may_be_merged():
+    # Codex 在 #29 的反例：乙只在約 1.6e-8 寬的區間最佳，且最多只高 4e-10 < τ，可合法併掉。
+    candidates = {"A": (0.03, 0.0), "B": (0.015 + 4e-10, 0.5), "C": (0.0, 1.0)}
+    result = flips(candidates)
+    feas, players, vpa, defense = ss_problem(candidates)
+    lines = all_lines(feas, players, vpa, 1.0, {}, defense, "SS")
+    pieces = upper_envelope(lines, 0.0, 0.1)
+    assert len(pieces) == 3 and 0 < piece_margin(lines, pieces[1]) <= TAU
+    # 實作可以列兩個翻轉點或併成一個；併掉時，每段推薦在段內最多比最佳低 τ。
+    assert len(result.flips) in (1, 2)
+    for seg in result.segments:
+        mine = next(ln for ln in lines if ln[2][POSITIONS.index("SS")] == ss_of(seg.lineup))
+        for w in (seg.start, seg.end):
+            best = max(ln[1] + w * ln[0] for ln in lines)
+            assert mine[1] + w * mine[0] >= best - TAU - EPS
+
+
 def test_exactly_identical_candidates_do_not_flip():
     result = flips({"A": (0.03, 0.5), "B": (0.03, 0.5)})
     assert result.unchanged
@@ -297,24 +336,41 @@ def all_lines(feas, players, vpa, a, weights, defense, position):
     return out
 
 
-def envelope_breakpoints(lines, low, high):
-    """上包絡在 (low, high) 內的轉折點（直線改變處）。"""
+EPS = 1e-12  # 窮舉用的權重／斜率比較容差；隨機資料的斜率是 0.5 的倍數，直線分數相差遠大於此
+
+
+def upper_envelope(lines, low, high):
+    """上包絡在 [low, high] 的各段 (start, end, line)，依權重排序；同值時取斜率較大的線。"""
     value = lambda ln, w: ln[1] + w * ln[0]  # noqa: E731
     top = max(value(ln, low) for ln in lines)
-    current = max((ln for ln in lines if value(ln, low) >= top - 1e-12), key=lambda ln: ln[0])
-    w, points = low, []
+    current = max((ln for ln in lines if value(ln, low) >= top - EPS), key=lambda ln: ln[0])
+    w, pieces = low, []
     while True:
-        steeper = [ln for ln in lines if ln[0] > current[0] + 1e-12]
+        steeper = [ln for ln in lines if ln[0] > current[0] + EPS]
         cross = [((current[1] - ln[1]) / (ln[0] - current[0]), ln) for ln in steeper]
-        cross = [(x, ln) for x, ln in cross if x > w + 1e-12]
-        if not cross:
-            return points
-        x = min(c[0] for c in cross)
-        if x >= high - 1e-12:
-            return points
-        points.append(x)
-        current = max((ln for c, ln in cross if c <= x + 1e-12), key=lambda ln: ln[0])
+        cross = [(x, ln) for x, ln in cross if x > w + EPS]
+        x = min((c[0] for c in cross), default=high)
+        if x >= high - EPS:
+            pieces.append((w, high, current))
+            return pieces
+        pieces.append((w, x, current))
+        current = max((ln for c, ln in cross if c <= x + EPS), key=lambda ln: ln[0])
         w = x
+
+
+def piece_margin(lines, piece):
+    """這一段的直線比其他所有直線（重合的除外）最多高多少。
+
+    差值是凹函數，最大值落在區段端點或其他直線上包絡的轉折點。margin ≤ τ 的段，實作可以合法
+    併入相鄰區間（architecture.md「教練設定」）。
+    """
+    start, end, mine = piece
+    value = lambda ln, w: ln[1] + w * ln[0]  # noqa: E731
+    others = [ln for ln in lines if abs(ln[0] - mine[0]) > EPS or abs(ln[1] - mine[1]) > EPS]
+    if not others:
+        return math.inf
+    points = {start, end} | {p[0] for p in upper_envelope(others, start, end)}
+    return max(value(mine, w) - max(value(ln, w) for ln in others) for w in points)
 
 
 def random_flip_problem(seed):
@@ -350,8 +406,12 @@ def test_flip_intervals_match_brute_force(seed, high):
     assert all(x.end == y.start for x, y in itertools.pairwise(segs))
     # 相鄰兩段的推薦確實不同
     assert all(x.lineup.assignment != y.lineup.assignment for x, y in itertools.pairwise(segs))
-    expected = envelope_breakpoints(lines, 0.0, high)
-    assert result.flips == pytest.approx(tuple(expected), abs=1e-9)
+    pieces = upper_envelope(lines, 0.0, high)
+    expected = [p[1] for p in pieces[:-1]]
+    # 回報的翻轉點一定是包絡的轉折點；只有領先不超過 τ 的段可以被併掉，其餘都要列出。
+    assert all(any(abs(f - x) <= 1e-9 for x in expected) for f in result.flips)
+    if all(piece_margin(lines, p) > TAU for p in pieces):
+        assert result.flips == pytest.approx(tuple(expected), abs=1e-9)
     # 每段推薦在段內（含端點與中點）都是最佳，被併掉的配置最多高 τ
     by_assignment = {ln[2]: ln for ln in lines}
     for seg in segs:
@@ -370,7 +430,7 @@ def test_flip_intervals_match_brute_force(seed, high):
 
 def test_cli_runs(capsys, monkeypatch):
     monkeypatch.chdir(ROOT)
-    coach.main(["--setting", "defense_first", "--unavailable", "FK005", "--flip", "2B"])
+    coach.main(["--setting", "example_defense", "--unavailable", "FK005", "--flip", "2B"])
     out = capsys.readouterr().out
     assert "（範例）" in out
     assert "差異守位：2B" in out

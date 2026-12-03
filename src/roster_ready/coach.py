@@ -27,8 +27,8 @@ import pandas as pd
 from roster_ready import solver as sv
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS, validate_fielding
 
-LEVELS: tuple[str, ...] = ("batting", "balanced", "defense")
-LEVEL_LABELS: dict[str, str] = {"batting": "重打擊", "balanced": "平衡", "defense": "重守備"}
+LEVELS: tuple[str, ...] = ("offense", "balanced", "defense")  # 資料交接約定 3.8
+LEVEL_LABELS: dict[str, str] = {"offense": "重打擊", "balanced": "平衡", "defense": "重守備"}
 
 
 # --- 設定 ---
@@ -42,13 +42,15 @@ class LevelScale:
     is_example: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.is_example, bool):
+            raise ValueError(f"is_example 必須是 true 或 false，收到 {self.is_example!r}")
         if set(self.weights) != set(LEVELS):
             raise ValueError(f"等級換算表必須剛好設定 {LEVELS}，收到 {sorted(self.weights)}")
         for level, value in self.weights.items():
             value = sv._finite(value, f"{level} 的權重")
             if value < 0:
                 raise ValueError(f"{level} 的權重不可為負，收到 {value}")
-        if not self.weights["batting"] <= self.weights["balanced"] <= self.weights["defense"]:
+        if not self.weights["offense"] <= self.weights["balanced"] <= self.weights["defense"]:
             raise ValueError("等級權重須滿足 重打擊 ≤ 平衡 ≤ 重守備")
 
 
@@ -67,6 +69,13 @@ class CoachSettings:
     note: str = ""
 
     def __post_init__(self) -> None:
+        if not isinstance(self.setting_id, str) or not self.setting_id:
+            raise ValueError(f"setting_id 必須是非空字串，收到 {self.setting_id!r}")
+        # is_example 決定畫面是否標示「範例」，不接受字串 "false" 之類的值被當成真。
+        if not isinstance(self.is_example, bool):
+            raise ValueError(f"is_example 必須是 true 或 false，收到 {self.is_example!r}")
+        if not isinstance(self.note, str):
+            raise ValueError(f"note 必須是字串，收到 {self.note!r}")
         if set(self.level) != set(FIELD_POSITIONS):
             missing = sorted(set(FIELD_POSITIONS) - set(self.level))
             extra = sorted(set(self.level) - set(FIELD_POSITIONS))
@@ -448,7 +457,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="教練設定、純打擊／加權並列與翻轉區間（#22，假資料）"
     )
-    parser.add_argument("--setting", default="balanced", help="config/coach_settings/ 的設定 id")
+    parser.add_argument(
+        "--setting", default="example_balanced", help="config/coach_settings/ 的設定 id"
+    )
     parser.add_argument("--settings-dir", type=Path, default=Path("config/coach_settings"))
     parser.add_argument("--levels", type=Path, default=Path("config/coach_levels.toml"))
     parser.add_argument("--eligibility", type=Path, default=Path("config/eligibility.toml"))

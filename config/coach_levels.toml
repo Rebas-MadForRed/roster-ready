@@ -5,6 +5,6 @@
 is_example = true
 
 [weights]
-batting = 0.0    # 重打擊：只看打擊
+offense = 0.0    # 重打擊：只看打擊
 balanced = 0.03  # 平衡
 defense = 0.06   # 重守備；翻轉區間預設掃描 0 到此值的兩倍
