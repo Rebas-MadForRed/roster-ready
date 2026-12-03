@@ -1,7 +1,7 @@
 # 2026-12-04 球場圖與球員資訊視窗
 
 - 作者：Claude Code
-- Branch／PR：`claude/field-diagram`／待開（疊在 #32 之上）
+- Branch／PR：`claude/field-diagram`／#33（疊在 #32 之上）
 - Roadmap 階段：11/28–12/04
 
 ## 做了什麼
