@@ -28,7 +28,7 @@
 }
 [data-testid="stMainBlockContainer"] {
   max-width: 1240px;
-  padding-top: 2.5rem;
+  padding-top: 5rem; /* 讓出頂端 3.75rem 的 Streamlit 標頭，否則假資料提示的上緣會被蓋住 */
   padding-left: 3rem;
   padding-right: 3rem;
   letter-spacing: -0.01em;
