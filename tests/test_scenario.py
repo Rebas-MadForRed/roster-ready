@@ -1,0 +1,157 @@
+"""介面背後的情境計算（#11、#22）與 Streamlit 畫面的煙霧測試。"""
+
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from roster_ready import coach, scenario
+from roster_ready.eligibility import FIELD_POSITIONS
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def inputs():
+    return scenario.fake_inputs(ROOT)
+
+
+@pytest.fixture(scope="module")
+def scale():
+    return coach.load_level_scale(ROOT / "config/coach_levels.toml")
+
+
+def levels(name: str) -> dict[str, str]:
+    return dict(coach.load_settings(ROOT / f"config/coach_settings/{name}.toml").level)
+
+
+def test_shortstop_absence_report(inputs, scale):
+    sc = scenario.Scenario(levels("example_defense"), scale, absent=("FK005",))
+    report = scenario.run(inputs, sc)
+    assert report.healthy.pure.best.assignment["SS"] == "FK005"
+    out = report.outage.weighted.best
+    assert "FK005" not in out.players
+    cost = report.cost()
+    assert cost["batting_loss"] > 0
+    assert cost["batting_loss"] == pytest.approx(report.healthy.weighted.best.batting - out.batting)
+    moves = {m.player_id: m for m in report.moves()}
+    assert moves["FK005"].absent and moves["FK005"].before == "SS" and moves["FK005"].after == ""
+    assert moves["FK007"].after == "SS"
+    depth = report.depth().set_index("position")
+    assert depth.at["SS", "count"] == 2 and not depth.at["SS", "single_point"]
+    assert "FK005" not in depth.at["SS", "players"]
+
+
+def test_single_point_dependency_is_flagged(inputs, scale):
+    # FK001、FK002 是僅有的兩名捕手；FK002 缺陣後捕手只剩 FK001。
+    sc = scenario.Scenario(levels("example_offense"), scale, absent=("FK002",))
+    depth = scenario.run(inputs, sc).depth().set_index("position")
+    assert depth.at["C", "count"] == 1 and depth.at["C", "single_point"]
+    assert depth.at["C", "players"] == ("FK001",)
+
+
+def test_offense_example_equals_pure_batting(inputs, scale):
+    sc = scenario.Scenario(levels("example_offense"), scale, absent=("FK005",))
+    report = scenario.run(inputs, sc)
+    for plan in (report.healthy, report.outage):
+        assert plan.weighted.best.assignment == plan.pure.best.assignment
+    assert report.cost(weighted=True) == report.cost(weighted=False)
+
+
+def test_threshold_infeasibility_reaches_the_report(inputs, scale):
+    sc = scenario.Scenario(
+        levels("example_balanced"), scale, min_starts={"SS": 30}, absent=("FK005",)
+    )
+    report = scenario.run(inputs, sc)
+    assert report.healthy.feasible
+    assert not report.outage.feasible
+    assert report.cost() is None and report.moves() == []
+    excluded = report.outage.pure.infeasibility.coach_excluded
+    assert set(excluded["player_id"]) == {"FK004", "FK007"}
+
+
+def test_unavailable_applies_to_both_and_fixed_absent_player_is_dropped(inputs, scale):
+    sc = scenario.Scenario(
+        levels("example_balanced"),
+        scale,
+        unavailable=("FK013",),
+        fixed={"SS": "FK005", "2B": "FK007"},
+        absent=("FK005",),
+    )
+    report = scenario.run(inputs, sc)
+    assert "FK013" not in report.healthy.pure.best.players
+    assert report.healthy.pure.best.assignment["SS"] == "FK005"
+    assert report.outage.feasible  # 缺陣的 FK005 不再固定在游擊
+    assert report.outage.weighted.best.assignment["2B"] == "FK007"
+
+
+def test_flips_use_outage_feasibility(inputs, scale):
+    sc = scenario.Scenario(levels("example_defense"), scale, absent=("FK005",))
+    result = scenario.run(inputs, sc).flips("2B")
+    assert result.high == pytest.approx(0.12)
+    assert [s.lineup.assignment["2B"] for s in result.segments] == ["FK004", "FK015"]
+
+
+def test_unknown_players_are_rejected(inputs, scale):
+    with pytest.raises(ValueError, match="缺陣"):
+        scenario.run(inputs, scenario.Scenario(levels("example_offense"), scale, absent=("X",)))
+
+
+# --- Streamlit 畫面 ---
+
+
+def app() -> AppTest:
+    return AppTest.from_file(str(ROOT / "src/roster_ready/app.py"), default_timeout=60)
+
+
+def test_app_default_view_runs():
+    at = app().run()
+    assert not at.exception
+    assert any("假資料" in w.value for w in at.warning)
+    assert [m.label for m in at.metric] == ["進攻・加權推薦", "進攻・純打擊", "守備偏好分・加權"]
+    assert at.selectbox(key="example").value == "example_balanced"
+    assert at.sidebar.segmented_control  # 每個守位都能選等級
+    assert [at.segmented_control(key=f"level_{p}").value for p in FIELD_POSITIONS] == [
+        levels("example_balanced")[p] for p in FIELD_POSITIONS
+    ]
+
+
+def test_app_switching_example_updates_levels_and_gate():
+    at = app().run()
+    at.selectbox(key="example").select("example_defense").run()
+    assert not at.exception
+    assert at.segmented_control(key="level_2B").value == "defense"
+    assert at.selectbox(key="gate_C").value == "至少 10 場"
+
+
+def test_app_shows_infeasibility_from_threshold():
+    at = app().run()
+    at.selectbox(key="gate_SS").select("至少 30 場").run()
+    assert not at.exception
+    assert any("九席排不滿" in e.value and "門檻" in e.value for e in at.error)
+
+
+def test_app_flip_position_can_change(inputs, scale):
+    at = app().run()
+    at.selectbox(key="flip_pos").select("2B").run()
+    assert not at.exception
+    sc = scenario.Scenario(levels("example_balanced"), scale, absent=("FK005",))
+    segments = scenario.run(inputs, sc).flips("2B").segments
+    expected = [inputs.names[s.lineup.assignment["2B"]] for s in segments]
+    assert len(expected) == 2  # 假資料在平衡設定下，2B 有一次翻轉
+    table = next(df.value for df in at.dataframe if "2B 推薦" in df.value.columns)
+    assert list(table["2B 推薦"]) == expected
+
+
+def test_app_stops_on_conflicting_fixed_starters():
+    at = app().run()
+    # 讓 FK001、FK002 都固定守 C：應顯示衝突並且不輸出推薦。
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert not at.exception
+    assert any("固定先發衝突" in e.value for e in at.error)
+    assert not at.metric
