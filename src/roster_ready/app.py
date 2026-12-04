@@ -2,18 +2,20 @@
 
 啟動：`uv run streamlit run src/roster_ready/app.py`
 
-目前兩個畫面：名單設定、缺陣測試（含純打擊／加權並列與翻轉區間）。補強比較與理由卡（#23）
-之後加入。計算都在 `scenario.py`，這裡只處理輸入與呈現。
+三個畫面：名單設定、缺陣測試（含純打擊／加權並列與翻轉區間）、補強比較。理由卡（#23）
+之後加入。計算都在 `scenario.py`、`reinforcement.py`，這裡只處理輸入與呈現。
+外觀是 Apple 風格：主題在 `.streamlit/config.toml`，config 做不到的部分在 `theme.css`。
 """
 
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-from roster_ready import coach, reinforcement, scenario
+from roster_ready import charts, coach, reinforcement, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import (
     BELOW_THRESHOLD,
@@ -27,6 +29,7 @@ from roster_ready.eligibility import (
 )
 
 ROOT = scenario.ROOT
+THEME_CSS = Path(__file__).with_name("theme.css")
 SETTINGS_DIR = ROOT / "config/coach_settings"
 LEVELS_FILE = ROOT / "config/coach_levels.toml"
 THRESHOLD_CHOICES = ("不設", "至少 10 場", "至少 30 場", "自訂")
@@ -46,6 +49,14 @@ EXAMPLE_NAMES = {
     "example_balanced": "平衡（範例）",
     "example_defense": "重守備（範例）",
 }
+# 提示框圖示（Material Symbols，線條風格）
+ICON_INFO = ":material/info:"
+ICON_WARNING = ":material/warning:"
+ICON_ERROR = ":material/cancel:"
+ICON_SUCCESS = ":material/check_circle:"
+# 表格底色：和基準不同（淡藍、中性）、補強比較排第一（淺灰），見設計系統 tokens
+CHANGED_BG = "background-color: #dbe7f7"
+BEST_BG = "background-color: #f2f2f7"
 BASIS_MARKS = {
     RECORD: "✓",
     DH_DEFAULT: "○",
@@ -68,6 +79,14 @@ def load_settings() -> tuple[coach.LevelScale, dict[str, coach.CoachSettings]]:
 
 def pos_label(pos: str) -> str:
     return f"{pos} {POSITION_NAMES[pos]}"
+
+
+def page_head(key: str, title: str, lede: str) -> None:
+    """分頁頂端：一行產品名小字、大標題、一句說明。"""
+    with st.container(key=f"page_head_{key}", gap=None):
+        st.caption("陣容有備 Roster Ready")
+        st.title(title, anchor=False)
+        st.caption(lede)
 
 
 # --- 教練設定（側欄） ---
@@ -107,15 +126,28 @@ def coach_sidebar(
     labels = coach.LEVEL_LABELS
     sb.subheader("各守位重視什麼")
     levels = {}
-    for pos in FIELD_POSITIONS:
-        levels[pos] = sb.segmented_control(
-            pos_label(pos),
-            list(coach.LEVELS),
-            key=f"level_{pos}",
-            format_func=labels.get,
-            selection_mode="single",
-            required=True,
-        )
+    with sb.container(key="levels_group", gap=None):
+        for pos in FIELD_POSITIONS:
+            with st.container(
+                horizontal=True,
+                vertical_alignment="center",
+                horizontal_alignment="distribute",
+                wrap=False,
+            ):
+                st.markdown(
+                    f"{pos}<small>{POSITION_NAMES[pos]}</small>",
+                    unsafe_allow_html=True,
+                    width="content",
+                )
+                levels[pos] = st.segmented_control(
+                    pos_label(pos),
+                    list(coach.LEVELS),
+                    key=f"level_{pos}",
+                    format_func=labels.get,
+                    selection_mode="single",
+                    required=True,
+                    label_visibility="collapsed",
+                )
     w = scale.weights
     table = "範例換算表" if scale.is_example else "換算表"
     sb.caption(
@@ -185,10 +217,10 @@ def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str]
             continue
         fixed[pos] = pid
     for msg in conflicts:
-        st.error(f"固定先發衝突：{msg}。請只保留一位，修正前不計算推薦。")
+        st.error(f"固定先發衝突：{msg}。請只保留一位，修正前不計算推薦。", icon=ICON_ERROR)
     for pos, pid in fixed.items():
         if pid in unavailable:
-            st.warning(f"{inputs.names[pid]} 不可上場，忽略「固定守 {pos}」。")
+            st.warning(f"{inputs.names[pid]} 不可上場，忽略「固定守 {pos}」。", icon=ICON_WARNING)
     return unavailable, fixed, conflicts
 
 
@@ -236,7 +268,7 @@ def show_infeasible(result: sv.SolveResult, names: dict[str, str], title: str) -
     if not coach_only.empty:
         lines.append("只因先發場次門檻被排除：")
         lines += [f"- {r.position}：{names[r.player_id]}" for r in coach_only.itertuples()]
-    st.error("\n".join(lines))
+    st.error("\n".join(lines), icon=ICON_ERROR)
 
 
 def lineup_table(report: scenario.Report) -> pd.DataFrame:
@@ -256,7 +288,7 @@ def highlight_changes(frame: pd.DataFrame) -> pd.DataFrame:
     base = frame.iloc[:, 0]
     styles = pd.DataFrame("", index=frame.index, columns=frame.columns)
     for col in frame.columns[1:]:
-        styles.loc[frame[col] != base, col] = "background-color: rgba(255, 196, 0, 0.25)"
+        styles.loc[frame[col] != base, col] = CHANGED_BG
     styles.loc[frame.iloc[:, 1] != frame.iloc[:, 2], frame.columns[2]] += "; font-weight: 700"
     return styles
 
@@ -309,6 +341,7 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
         delta=f"{-pure_cost['batting_loss']:+.3f} 每場",
         delta_color="off",
     )
+    m3 = m3.container(key="metric_preference")
     m3.metric(
         "守備偏好分・加權",
         f"{cost['preference_outage']:+.3f}",
@@ -318,15 +351,15 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     )
 
     st.subheader("陣容比較")
-    st.caption("黃底：和健康基準不同；粗體：純打擊與加權推薦不同的守位。")
+    st.caption("淡藍底：和健康基準不同；粗體：純打擊與加權推薦不同的守位。")
     frame = lineup_table(report)
     st.dataframe(frame.style.apply(highlight_changes, axis=None), width="stretch")
     diff = coach.compare(report.outage.pure.best, report.outage.weighted.best)
     if diff.same:
-        st.info("在目前的教練設定下，加權推薦和純打擊相同。")
+        st.info("在目前的教練設定下，加權推薦和純打擊相同。", icon=ICON_INFO)
     else:
         parts = [f"{pos} 純打擊排 {names[a]}，加權改排 {names[b]}" for pos, a, b in diff.changed]
-        st.info("加權與純打擊的差異：" + "；".join(parts) + "。")
+        st.info("加權與純打擊的差異：" + "；".join(parts) + "。", icon=ICON_INFO)
 
     moves_section(report)
     depth_section(report)
@@ -347,7 +380,7 @@ def moves_section(report: scenario.Report) -> None:
             lines.append(f"- {who} 退出先發（原守 {m.before}）")
         else:
             lines.append(f"- {who}：{m.before} → {m.after}")
-    st.markdown("\n".join(lines) if lines else "陣容不變。")
+    st.container(key="moves").markdown("\n".join(lines) if lines else "陣容不變。")
 
 
 def depth_section(report: scenario.Report) -> None:
@@ -414,18 +447,19 @@ def flip_section(report: scenario.Report) -> None:
     current = report.scenario.weights[pos]
     if result.unchanged:
         who = names[result.segments[0].lineup.assignment[pos]]
-        st.success(f"推薦不變：{pos} 權重在 0 到 {high:g} 之間都由 {who} 先發。")
+        st.success(f"推薦不變：{pos} 權重在 0 到 {high:g} 之間都由 {who} 先發。", icon=ICON_SUCCESS)
     else:
         flips = "、".join(f"{x:.4f}" for x in result.flips)
-        st.warning(f"{pos} 的推薦會在權重 {flips} 改變；目前設定為 {current:g}。")
+        st.warning(
+            f"{pos} 的推薦會在權重 {flips} 改變；目前設定為 {current:g}。", icon=ICON_WARNING
+        )
+    st.altair_chart(charts.flip_timeline(result, pos, names, marks, current), width="stretch")
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     for p in result.point_ties:
         st.caption(f"權重 {p.w:.4f} 這一點：{names[p.lineup.assignment[pos]]} 同分。")
 
 
 # --- 補強比較 ---
-
-GAP_STYLE = "background-color: rgba(255, 196, 0, 0.25)"
 
 
 def candidate_label(info: reinforcement.CandidateInfo) -> str:
@@ -440,7 +474,7 @@ def candidate_label(info: reinforcement.CandidateInfo) -> str:
 def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     names = inputs.names
     if inputs.candidates is None or inputs.candidates.empty:
-        st.info("沒有補強候選人資料（data/manual/candidates.csv）。")
+        st.info("沒有補強候選人資料（data/manual/candidates.csv）。", icon=ICON_INFO)
         return
     table = reinforcement.validate_candidates(inputs.candidates)
     who = "、".join(names[p] for p in sc.absent) or "（未選缺陣球員，與健康名單比較）"
@@ -454,7 +488,7 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
         key="candidates",
     )
     if not chosen:
-        st.info("請至少選一位候選人。")
+        st.info("請至少選一位候選人。", icon=ICON_INFO)
         return
     result = reinforcement.compare(inputs, sc, inputs.candidates, chosen)
 
@@ -512,7 +546,7 @@ def candidates_section(result: reinforcement.Comparison) -> None:
 def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
     st.subheader("比較")
     if not result.base.feasible:
-        st.error("不補強時九席排不滿。下表標出哪些候選人能補上缺口。")
+        st.error("不補強時九席排不滿。下表標出哪些候選人能補上缺口。", icon=ICON_ERROR)
     summary = result.summary(weighted)
     labels = ["不補強"] + [candidate_label(o.candidate) for o in result.options]
     rows = []
@@ -544,8 +578,11 @@ def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
     if best is not None and weighted:
         frame.loc[best, "選項"] = "★ " + frame.loc[best, "選項"]
     number = st.column_config.NumberColumn(format="%+.3f")
+    styled = frame.style
+    if best is not None and weighted:
+        styled = styled.apply(lambda row: [BEST_BG if row.name == best else ""] * len(row), axis=1)
     st.dataframe(
-        frame,
+        styled,
         hide_index=True,
         width="stretch",
         column_config={
@@ -582,9 +619,9 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
     where = opt.position_of_candidate(weighted)
     if where is None:
         why = reinforcement.not_starting_reason(opt, weighted)
-        st.info(f"在目前設定下，{opt.candidate.name} 不會先發：{why}。")
+        st.info(f"在目前設定下，{opt.candidate.name} 不會先發：{why}。", icon=ICON_INFO)
     else:
-        st.success(f"{opt.candidate.name} 先發守 {pos_label(where)}。")
+        st.success(f"{opt.candidate.name} 先發守 {pos_label(where)}。", icon=ICON_SUCCESS)
     if not result.base.feasible:
         frame = pd.DataFrame(
             {"補強後": {pos_label(p): names[after.assignment[p]] for p in POSITIONS}}
@@ -601,7 +638,7 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
 
     def mark(f: pd.DataFrame) -> pd.DataFrame:
         styles = pd.DataFrame("", index=f.index, columns=f.columns)
-        styles.loc[f["補強後"] != f["不補強"], "補強後"] = GAP_STYLE
+        styles.loc[f["補強後"] != f["不補強"], "補強後"] = CHANGED_BG
         return styles
 
     st.dataframe(frame.style.apply(mark, axis=None), width="stretch")
@@ -614,7 +651,7 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
             lines.append(f"- {who} 退出先發（原守 {m.before}）")
         else:
             lines.append(f"- {who}：{m.before} → {m.after}")
-    st.markdown("\n".join(lines) if lines else "陣容不變。")
+    st.container(key="detail_moves").markdown("\n".join(lines) if lines else "陣容不變。")
 
 
 # --- 主程式 ---
@@ -622,21 +659,26 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
 
 def main() -> None:
     st.set_page_config(page_title="陣容有備 Roster Ready", page_icon="⚾", layout="wide")
+    st.html(f"<style>{THEME_CSS.read_text(encoding='utf-8')}</style>")
     inputs = load_inputs()
     scale, settings = load_settings()
-    st.title("陣容有備 Roster Ready")
     if inputs.is_fake:
-        st.warning(f"目前使用{inputs.label}，球員與數字都不是真實資料。", icon="🧪")
+        st.warning(f"目前使用{inputs.label}，球員與數字都不是真實資料。", icon=":material/science:")
     levels, gates = coach_sidebar(scale, settings)
     st.sidebar.caption("資料來源：Rebas Open Data（ODC-By 1.0）。")
 
     roster, outage, reinforce = st.tabs(["名單設定", "缺陣測試", "補強比較"])
     with roster:
+        page_head("roster", "名單設定", "今天誰能上、誰固定先發，以及每個人過去守過哪些位置。")
         unavailable, fixed, conflicts = roster_tab(inputs)
+    with outage:
+        page_head("outage", "缺陣測試", "少了誰，誰補上，每場少打多少分。")
+    with reinforce:
+        page_head("reinforce", "補強比較", "每位候選人分別加入名單，看能補回多少。")
     if conflicts:
         for tab in (outage, reinforce):
             with tab:
-                st.error("名單設定的固定先發有衝突，請先修正。")
+                st.error("名單設定的固定先發有衝突，請先修正。", icon=ICON_ERROR)
         return
     sc = scenario.Scenario(
         levels=levels,

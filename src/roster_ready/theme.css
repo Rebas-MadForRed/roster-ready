@@ -1,0 +1,338 @@
+/* 陣容有備 Roster Ready — Apple 風格外觀（設計系統 tokens.json v2）。
+   只改外觀，不改元件行為。顏色、字級、圓角、陰影的意思見設計系統 README。 */
+
+:root {
+  --rr-surface: #f5f5f7;
+  --rr-card: #ffffff;
+  --rr-sidebar: #ededf0;
+  --rr-fill: #e3e3e8;
+  --rr-line: #e3e3e6;
+  --rr-ink: #1d1d1f;
+  --rr-ink-muted: #636366;
+  --rr-primary: #0071e3;
+  --rr-primary-ink: #0058b9;
+  --rr-primary-soft: #e8f0fb;
+  --rr-shadow-hairline: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  --rr-shadow-control: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
+  --rr-shadow-thumb: 0 3px 8px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --rr-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang TC", "Noto Sans TC",
+    "Microsoft JhengHei", sans-serif;
+}
+
+/* ---------- 底色：灰底，內容放白卡 ---------- */
+[data-testid="stApp"],
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"],
+[data-testid="stHeader"] {
+  background: var(--rr-surface);
+}
+[data-testid="stMainBlockContainer"] {
+  max-width: 1240px;
+  padding-top: 5rem; /* 讓出頂端 3.75rem 的 Streamlit 標頭，否則假資料提示的上緣會被蓋住 */
+  padding-left: 3rem;
+  padding-right: 3rem;
+  letter-spacing: -0.01em;
+}
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] p {
+  color: var(--rr-ink-muted);
+  letter-spacing: 0;
+}
+
+/* ---------- 標題：字級與字重分層，大字收字距 ---------- */
+h1,
+h2,
+h3 {
+  font-family: var(--rr-font-display) !important;
+}
+[data-testid="stHeading"] h1 {
+  font-size: 2.5rem;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  padding: 0.125rem 0 0.25rem;
+}
+[class*="st-key-page_head"] {
+  margin: 1.5rem 0 0.5rem;
+}
+[class*="st-key-page_head"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0;
+}
+[data-testid="stHeading"] h2,
+[data-testid="stHeading"] h3 {
+  letter-spacing: -0.02em;
+}
+[data-testid="stMain"] [data-testid="stHeading"] h3 {
+  font-size: 1.375rem;
+  padding-top: 2rem;
+}
+[class*="st-key-page_head"] [data-testid="stCaptionContainer"]:first-child p {
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+/* ---------- 側欄：毛玻璃（減少透明度時改實色） ---------- */
+[data-testid="stSidebar"][data-collapsed="false"] {
+  width: 360px !important;
+  min-width: 360px !important;
+}
+[data-testid="stSidebar"] {
+  background: rgba(237, 237, 240, 0.78);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  backdrop-filter: blur(30px) saturate(180%);
+  border-right: 0.5px solid rgba(0, 0, 0, 0.1);
+}
+[data-testid="stSidebar"] > div,
+[data-testid="stSidebarContent"] {
+  background: transparent;
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-testid="stSidebar"] {
+    background: var(--rr-sidebar);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+[data-testid="stSidebar"] [data-testid="stHeading"] h2 {
+  font-size: 1.75rem;
+  letter-spacing: -0.02em;
+}
+[data-testid="stSidebar"] [data-testid="stHeading"] h3 {
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  padding: 0.75rem 0 0;
+}
+
+/* 側欄的八個守位收在一張白色群組卡裡，列與列之間細線分隔 */
+.st-key-levels_group {
+  background: var(--rr-card);
+  border-radius: 14px;
+  box-shadow: var(--rr-shadow-hairline);
+  padding: 0.25rem 1rem;
+  gap: 0;
+}
+.st-key-levels_group [data-testid="stHorizontalBlock"] {
+  padding: 0.4375rem 0;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+.st-key-levels_group > [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] {
+  border-top: 0.5px solid var(--rr-line);
+}
+.st-key-levels_group [data-testid="stMarkdownContainer"] p {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  margin: 0;
+  white-space: nowrap;
+}
+.st-key-levels_group [data-testid="stMarkdownContainer"] small {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--rr-ink-muted);
+  margin-left: 0.25rem;
+}
+
+/* ---------- 三段按鈕（st.segmented_control）：iOS 軌道＋白色 thumb ---------- */
+[data-testid="stButtonGroup"] [role="radiogroup"] {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--rr-fill);
+}
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"] {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 0.625rem;
+  margin: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rr-ink);
+  box-shadow: none;
+  transition: transform 100ms ease-out, background-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"] p {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"] {
+  background: var(--rr-card);
+  box-shadow: var(--rr-shadow-thumb);
+}
+[data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"] p {
+  font-weight: 600;
+  color: var(--rr-ink);
+}
+
+/* ---------- 分頁：iOS 分段切換 ---------- */
+[data-testid="stTabs"] [role="tablist"] {
+  display: inline-flex;
+  width: fit-content;
+  flex: none;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--rr-fill);
+}
+[data-testid="stTabs"] [role="tablist"]::after,
+[data-testid="stTabs"] .react-aria-SelectionIndicator {
+  display: none;
+}
+[data-testid="stTabs"] [data-testid="stTab"] {
+  height: 34px;
+  min-width: 112px;
+  justify-content: center;
+  padding: 0 1rem;
+  margin: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rr-ink);
+  transition: transform 100ms ease-out, background-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+[data-testid="stTabs"] [data-testid="stTab"] p {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--rr-ink);
+}
+[data-testid="stTabs"] [data-testid="stTab"][data-selected="true"] {
+  background: var(--rr-card);
+  box-shadow: var(--rr-shadow-thumb);
+}
+[data-testid="stTabs"] [data-testid="stTab"][data-selected="true"] p {
+  font-weight: 600;
+}
+
+/* ---------- 按下回饋（apple-design） ---------- */
+[data-testid="stButtonGroup"] button:active,
+[data-testid="stTabs"] [data-testid="stTab"]:active,
+[data-testid="stBaseButton-primary"]:active,
+[data-testid="stBaseButton-secondary"]:active {
+  transform: scale(0.97);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="stButtonGroup"] button,
+  [data-testid="stTabs"] [data-testid="stTab"],
+  [data-testid="stBaseButton-primary"],
+  [data-testid="stBaseButton-secondary"] {
+    transition: none;
+  }
+  [data-testid="stButtonGroup"] button:active,
+  [data-testid="stTabs"] [data-testid="stTab"]:active,
+  [data-testid="stBaseButton-primary"]:active,
+  [data-testid="stBaseButton-secondary"]:active {
+    transform: none;
+  }
+}
+
+/* ---------- 輸入框：白底、髮絲陰影 ---------- */
+.react-aria-ComboBox > [role="group"],
+[data-testid="stNumberInputContainer"] {
+  background: var(--rr-card);
+  border-color: transparent;
+  box-shadow: var(--rr-shadow-control);
+}
+.react-aria-ComboBox > [role="group"]:focus-within {
+  border-color: var(--rr-primary);
+}
+[data-testid="stMultiSelect"] [data-tag] {
+  height: 30px;
+  padding-left: 0.75rem;
+  border-radius: 999px;
+  background: var(--rr-primary-soft);
+  color: var(--rr-primary-ink);
+  font-weight: 500;
+}
+[data-testid="stMultiSelect"] [data-tag] span,
+[data-testid="stMultiSelect"] [data-tag] button {
+  color: var(--rr-primary-ink);
+}
+
+/* ---------- 白卡：表格、指標、提示框、可收合區塊 ---------- */
+[data-testid="stMain"] [data-testid="stDataFrame"] {
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--rr-shadow-hairline);
+  background: var(--rr-card);
+}
+[data-testid="stMetric"] {
+  background: var(--rr-card);
+  border-radius: 18px !important;
+  border: 0 !important;
+  box-shadow: var(--rr-shadow-hairline);
+  padding: 1.25rem 1.5rem 1.375rem !important;
+}
+[data-testid="stMetricLabel"] p {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+[data-testid="stMetricValue"] {
+  font-family: var(--rr-font-display);
+  font-size: 2.75rem;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  padding-top: 0.5rem;
+}
+[data-testid="stMetricDelta"] {
+  color: var(--rr-ink-muted) !important;
+  font-variant-numeric: tabular-nums;
+}
+[data-testid="stMetricDelta"] svg {
+  display: none;
+}
+/* 守備偏好分和進攻分開：透明底＋細框，不是白卡 */
+.st-key-metric_preference [data-testid="stMetric"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(60, 60, 67, 0.22);
+}
+
+[data-testid="stAlertContainer"] {
+  border-radius: 14px;
+  border: 0;
+}
+[data-testid="stExpander"] details {
+  background: var(--rr-card);
+  border: 0;
+  border-radius: 14px;
+  box-shadow: var(--rr-shadow-hairline);
+}
+[data-testid="stExpander"] summary p {
+  font-weight: 600;
+}
+
+/* 移防鏈：iOS 群組列表 */
+:is(.st-key-moves, .st-key-detail_moves) {
+  background: var(--rr-card);
+  border-radius: 14px;
+  box-shadow: var(--rr-shadow-hairline);
+  padding: 0.25rem 1rem;
+}
+:is(.st-key-moves, .st-key-detail_moves) ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+:is(.st-key-moves, .st-key-detail_moves) li {
+  margin: 0;
+  padding: 0.75rem 0;
+  border-bottom: 0.5px solid var(--rr-line);
+}
+:is(.st-key-moves, .st-key-detail_moves) li:last-child {
+  border-bottom: 0;
+}
+:is(.st-key-moves, .st-key-detail_moves) p {
+  margin: 0.5rem 0;
+}
+
+/* 主要按鈕：膠囊 */
+[data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-secondary"] {
+  border-radius: 999px;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
