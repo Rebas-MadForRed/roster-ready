@@ -165,11 +165,13 @@ def field_data(
     `base` 是比較基準（健康基準或「不補強」），`now` 是要畫的配置；值為 None 表示這席排不滿。
     """
     pills, notes, badges = [], [], []
+    halves: dict[str, float] = {}  # 每個膠囊的半寬（畫布單位），箭頭依實際邊界裁切
     for pos, (x, y) in FIELD_XY.items():
         pid = now.get(pos)
         name = names.get(pid, pid) if pid else EMPTY_LABEL
         state = "empty" if not pid else ("changed" if base.get(pos) != pid else "same")
         half = max(84.0, text_width(name, 17) / FIELD_K + 28) / 2
+        halves[pos] = half
         pills.append(
             {
                 "position": pos,
@@ -220,7 +222,13 @@ def field_data(
         if cy < my:  # 弧線往下彎，避開上方的膠囊
             cx, cy = mx + dy / length * 40, my - dx / length * 40
         pts = [_quad((ax, ay), (cx, cy), (bx, by), t / 24) for t in range(25)]
-        pts = [p for p in pts if _outside_pill(p, (ax, ay)) and _outside_pill(p, (bx, by))]
+        pts = [
+            p
+            for p in pts
+            if _outside_pill(p, (ax, ay), halves[a]) and _outside_pill(p, (bx, by), halves[b])
+        ]
+        if len(pts) < 2:  # 兩個膠囊寬到幾乎相接時畫不下箭頭；移防鏈仍有文字
+            continue
         for j, (px, py) in enumerate(pts):
             arrows.append({"move": i, "order": j, "x": px, "y": py})
         (px, py), (qx, qy) = pts[-2], pts[-1]
@@ -246,8 +254,8 @@ def _quad(a, c, b, t):
     )
 
 
-def _outside_pill(p, center, pad: float = 6) -> bool:
-    return abs(p[0] - center[0]) > 50 + pad or abs(p[1] - center[1]) > PILL_H / 2 + pad
+def _outside_pill(p, center, half: float, pad: float = 6) -> bool:
+    return abs(p[0] - center[0]) > half + pad or abs(p[1] - center[1]) > PILL_H / 2 + pad
 
 
 def _field_ground() -> list[alt.Chart]:

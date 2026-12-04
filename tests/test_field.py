@@ -169,3 +169,58 @@ def test_jersey_numbers_cover_fake_roster(inputs):
     numbers = fake_data.FAKE_JERSEY_NO
     assert set(inputs.roster) <= set(numbers)
     assert len(set(numbers.values())) == len(numbers)  # 背號不重複
+
+
+def test_arrow_stops_at_wide_pill_edge(report):
+    """長名字的膠囊比預設寬，箭頭仍停在膠囊外（Codex #33）。"""
+    base = dict(report.healthy.weighted.best.assignment)
+    now = {**base, "SS": base["3B"], "3B": "FK015"}
+    names = {**report.names, base["3B"]: "很長很長的名字六字"}
+    data = charts.field_data(base, now, names)
+    pills = data["pills"].set_index("position")
+    assert len(data["heads"]) == 1
+    head = data["heads"].iloc[0]
+    ss = pills.loc["SS"]
+    inside = ss["x1"] < head["x"] < ss["x2"] and ss["y1"] < head["y"] < ss["y2"]
+    assert not inside
+
+
+def test_arrow_skipped_when_pills_touch(report):
+    base = dict(report.healthy.weighted.best.assignment)
+    now = {**base, "SS": base["2B"], "2B": "FK015"}
+    names = {**report.names, base["2B"]: "非常非常非常長的名字", "FK015": "也是很長很長的名字"}
+    data = charts.field_data(base, now, names)
+    assert data["heads"].empty  # 不崩潰；變動仍以淡藍底標示
+    assert set(data["pills"].query("state == 'changed'")["position"]) == {"SS", "2B"}
+    charts.field_chart(data).to_dict()
+
+
+def test_candidate_missing_defense_is_not_reported_as_model(inputs, sc):
+    """候選人目前守位缺守備資料時回報 None（畫面寫「沒有資料」），
+    不把代理的 0 標成模型（Codex #33）。"""
+    result = reinforcement.compare(inputs, sc, inputs.candidates)
+    by_id = {o.candidate.candidate_id: o for o in result.options}
+    x003 = by_id["X-003"]
+    pos = x003.position_of_candidate()
+    assert pos in x003.candidate.defense_missing
+    info = player.profile(x003.report, "X-003", x003.lineup(), {}, x003.candidate)
+    assert info.defense_trust is None
+    fk101 = by_id["FK101"]
+    assert fk101.position_of_candidate() not in fk101.candidate.defense_missing
+    info = player.profile(fk101.report, "FK101", fk101.lineup(), {}, fk101.candidate)
+    assert info.defense_trust == pytest.approx(1.0)
+
+
+def test_app_drops_absent_player_marked_unavailable():
+    """缺陣名單裡的人在名單設定被取消「可上場」時，從缺陣多選移除而不是報錯。"""
+    at = app().run()
+    at.session_state["absent"] = ["FK005", "FK007"]
+    at.run()
+    at.session_state["roster_editor"] = {
+        "edited_rows": {6: {"available": False}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert not at.exception
+    assert at.multiselect(key="absent").value == ["FK005"]
