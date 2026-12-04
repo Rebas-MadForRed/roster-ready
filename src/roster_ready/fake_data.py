@@ -111,6 +111,18 @@ def fake_defense() -> pd.DataFrame:
     return table
 
 
+def fake_defense_missing() -> frozenset[tuple[str, str]]:
+    """`fake_defense` 裡以 0 代理的（球員, 守位）配對，也就是沒寫在 `_DEFENSE` 的組合。
+
+    資料交接約定：無紀錄者用 0 作平均代理並標示缺資料。求解照樣用 0，介面用這份標示「沒有資料」。
+    """
+    from roster_ready.eligibility import FIELD_POSITIONS
+
+    return frozenset(
+        (pid, pos) for pid in _PROFILES for pos in FIELD_POSITIONS if (pid, pos) not in _DEFENSE
+    )
+
+
 def fake_players() -> pd.DataFrame:
     """`players` 的最小假資料（只含 player_id、player_name）。"""
     return pd.DataFrame(

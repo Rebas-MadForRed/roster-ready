@@ -1,5 +1,6 @@
 """球場圖（`charts.field_data`／`field_chart`）、球員資訊（`player.profile`）與畫面上的球員視窗。"""
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -224,3 +225,32 @@ def test_app_drops_absent_player_marked_unavailable():
     at.run()
     assert not at.exception
     assert at.multiselect(key="absent").value == ["FK005"]
+
+
+def test_roster_player_proxy_zero_is_reported_missing(inputs, sc):
+    """名單球員在沒有守備分數的守位（以 0 代理）回報「沒有資料」（Codex #33）。
+
+    FK003 缺陣、補 FK101 時 FK015 守 1B；假資料沒給 FK015 的 1B 分數。
+    """
+    out_1b = dataclasses.replace(sc, absent=("FK003",))
+    result = reinforcement.compare(inputs, out_1b, inputs.candidates)
+    opt = next(o for o in result.options if o.candidate.candidate_id == "FK101")
+    assert opt.lineup().assignment["1B"] == "FK015"
+    assert ("FK015", "1B") in inputs.defense_missing
+    assert player.profile(opt.report, "FK015", opt.lineup()).defense_trust is None
+
+
+def test_explicit_zero_defense_is_kept_as_model(inputs, sc):
+    """假資料明寫的 0.0（FK007 守 2B）是模型分數，不是缺資料。"""
+    assert ("FK007", "2B") not in inputs.defense_missing
+    report = scenario.run(inputs, sc)
+    now = {**report.outage.weighted.best.assignment, "2B": "FK007", "SS": "FK004"}
+    lineup = dataclasses.replace(report.outage.weighted.best, assignment=now)
+    assert player.profile(report, "FK007", lineup).defense_trust == 0.0
+
+
+def test_defense_missing_matches_fake_table(inputs):
+    table = inputs.defense
+    for pid, pos in inputs.defense_missing:
+        assert table.at[pid, pos] == 0.0
+    assert ("FK001", "C") not in inputs.defense_missing

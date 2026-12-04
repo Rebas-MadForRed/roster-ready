@@ -73,8 +73,11 @@ def profile(
     level = None
     if position and position != "DH":
         level = coach.LEVEL_LABELS[sc.levels[position]]
-        # 補強候選人缺資料的守位在求解時以 0 代理；這裡回報「沒有資料」，不把 0 當成模型結果
-        missing = role == "補強候選人" and position in candidate.defense_missing
+        # 缺資料的守位在求解時以 0 代理；這裡回報「沒有資料」，不把 0 當成模型結果。
+        # 名單球員看 `inputs.defense_missing`，補強候選人看候選人表的 `defense_missing`。
+        missing = (player_id, position) in inputs.defense_missing or (
+            role == "補強候選人" and position in candidate.defense_missing
+        )
         if player_id in inputs.defense.index and not missing:
             value = float(inputs.defense.at[player_id, position])
             trust = None if math.isnan(value) else value
