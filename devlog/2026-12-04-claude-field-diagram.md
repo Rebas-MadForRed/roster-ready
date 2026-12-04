@@ -1,7 +1,7 @@
 # 2026-12-04 球場圖與球員資訊視窗
 
 - 作者：Claude Code
-- Branch／PR：`claude/field-diagram`／#33（疊在 #32 之上）
+- Branch／PR：`claude/field-diagram`／#33（原本疊在 #32 之上，#32 合併後已 rebase 到 main）
 - Roadmap 階段：11/28–12/04
 
 ## 做了什麼
@@ -43,6 +43,7 @@
     - 依資料交接約定「無紀錄用 0 代理並標示缺資料」，`Inputs` 新增 `defense_missing`（以 0 代理的球員×守位），假資料由 `fake_data.fake_defense_missing()` 產生（沒寫在 `_DEFENSE` 的組合）。
     - 只給介面標示用，求解照樣用 0。修正後 605 passed。
   - 小建議：測試直接設定 `sheet`，沒走圖表點選的 callback。AppTest 無法模擬 Altair 點選，Codex 另外用探針跑過重複點選、兩區開窗、缺陣新增／取消都正常；這裡補了「缺陣的人在名單被取消可上場時從多選移除」的 AppTest。
+  - Codex 第三次 review（99bf816 與整個 diff）：沒有新問題，結論「可合併」。
 
 ## 決策與假設
 
@@ -61,9 +62,8 @@
 
 ## 卡關與風險
 
-- 這個 branch 疊在 #32 上（需要 #32 的 `theme.css`）。#32 squash merge 後要 rebase 到 main。
+- #32 squash merge 後已用 `git rebase --onto origin/main` 只搬 #33 自己的 commit 到 main 上，重跑檢查 605 passed。
 
 ## 下一步
 
-- 請另一位成員或 Codex review。
-- #32 合併後 rebase。
+- 由人類確認「決策與假設」裡缺資料的判斷方式與背號來源後合併。
