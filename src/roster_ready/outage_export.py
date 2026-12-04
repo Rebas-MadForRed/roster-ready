@@ -1,0 +1,73 @@
+"""Serialize the outage report and the assumptions behind its lineups."""
+
+import json
+from dataclasses import asdict
+
+from roster_ready.eligibility import validate_overrides
+from roster_ready.scenario import Report
+from roster_ready.solver import SolveResult
+
+
+def _result(result: SolveResult) -> dict:
+    if result.infeasibility is not None:
+        return {
+            "feasible": False,
+            "shortages": [asdict(shortage) for shortage in result.infeasibility.shortages],
+            "coach_excluded": result.infeasibility.coach_excluded.to_dict("records"),
+        }
+    return {
+        "feasible": True,
+        "lineup": result.best.table(result.scores).drop(columns="score").to_dict("records"),
+        "batting_runs_per_game": result.best.batting,
+        "defense_preference": result.best.defense_preference,
+    }
+
+
+def export_json(report: Report) -> str:
+    inputs, scenario = report.inputs, report.scenario
+    overrides = inputs.overrides
+    payload = {
+        "schema_version": 1,
+        "data": {
+            "label": inputs.label,
+            "synthetic": inputs.is_fake,
+            "cutoff_date": report.eligibility.cutoff_date,
+            "roster": report.names,
+        },
+        "assumptions": {
+            "plate_appearances_per_lineup_slot_per_game": inputs.a,
+            "coach_levels": dict(scenario.levels),
+            "level_weights": dict(scenario.scale.weights),
+            "position_weights": scenario.weights,
+            "min_starts": dict(scenario.min_starts),
+            "eligibility_rule": asdict(inputs.rule),
+            "eligibility_overrides": (
+                []
+                if overrides is None
+                else validate_overrides(overrides)
+                .loc[lambda rows: rows["player_id"].isin(inputs.roster)]
+                .to_dict("records")
+            ),
+            "assumed_positions": dict(inputs.assumed_positions),
+            "unavailable": scenario.unavailable,
+            "fixed": dict(scenario.fixed),
+            "absent": scenario.absent,
+            "batting_unit": "runs per game relative to league average",
+            "defense_preference_unit": "coach preference points",
+        },
+        "healthy": {
+            "pure": _result(report.healthy.pure),
+            "weighted": _result(report.healthy.weighted),
+        },
+        "outage": {
+            "pure": _result(report.outage.pure),
+            "weighted": _result(report.outage.weighted),
+        },
+        "cost": {"pure": report.cost(False), "weighted": report.cost(True)},
+        "moves": {
+            "pure": [asdict(move) for move in report.moves(False)],
+            "weighted": [asdict(move) for move in report.moves(True)],
+        },
+        "depth": report.depth().to_dict("records"),
+    }
+    return json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2) + "\n"

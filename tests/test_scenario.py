@@ -1,11 +1,12 @@
 """介面背後的情境計算（#11、#22）與 Streamlit 畫面的煙霧測試。"""
 
+import json
 from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from roster_ready import coach, scenario
+from roster_ready import coach, outage_export, scenario
 from roster_ready.eligibility import FIELD_POSITIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +115,31 @@ def test_app_default_view_runs():
     assert [at.segmented_control(key=f"level_{p}").value for p in FIELD_POSITIONS] == [
         levels("example_balanced")[p] for p in FIELD_POSITIONS
     ]
+
+
+def test_double_absence_download(inputs, scale):
+    at = app().run()
+    for absent, feasible in [(("FK002", "FK005"), True), (("FK001", "FK002"), False)]:
+        at.multiselect(key="absent").set_value(list(absent)).run()
+        assert not at.exception
+        assert [item.proto.label for item in at.get("download_button")] == ["下載缺陣結果與設定"]
+        assert bool(at.metric) == feasible
+        sc = scenario.Scenario(levels("example_balanced"), scale, absent=absent)
+        payload = json.loads(outage_export.export_json(scenario.run(inputs, sc)))
+        assert payload["data"]["synthetic"] is True
+        assert payload["assumptions"]["absent"] == list(absent)
+        assert payload["assumptions"]["position_weights"] == sc.weights
+        assert payload["healthy"]["weighted"]["feasible"]
+        result = payload["outage"]["weighted"]
+        assert result["feasible"] == feasible
+        if feasible:
+            assert len(result["lineup"]) == 9
+            assert set(absent).isdisjoint(row["player_id"] for row in result["lineup"])
+            assert payload["cost"]["weighted"] is not None
+        else:
+            assert any(shortage["positions"] == ["C"] for shortage in result["shortages"])
+            assert "lineup" not in result
+            assert payload["cost"]["weighted"] is None
 
 
 def test_app_switching_example_updates_levels_and_gate():
