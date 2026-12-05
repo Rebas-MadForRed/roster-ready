@@ -1,7 +1,7 @@
 # 2026-12-06 推薦理由卡（結果說明分頁）
 
 - 作者：Claude Code
-- Branch／PR：`claude/reason-card`／#（開 PR 後補）
+- Branch／PR：`claude/reason-card`／#35
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
