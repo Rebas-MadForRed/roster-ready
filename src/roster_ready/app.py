@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from roster_ready import charts, coach, outage_export, reinforcement, scenario
+from roster_ready import charts, coach, reinforcement, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import (
     BELOW_THRESHOLD,
@@ -27,6 +27,7 @@ from roster_ready.eligibility import (
     POSITIONS,
     RECORD,
 )
+from roster_ready.outage_export import export_json
 
 ROOT = scenario.ROOT
 THEME_CSS = Path(__file__).with_name("theme.css")
@@ -318,7 +319,7 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     report = scenario.run(inputs, sc)
     st.download_button(
         "下載缺陣結果與設定",
-        data=outage_export.export_json(report),
+        data=export_json(report),
         file_name="roster-ready-outage.json",
         mime="application/json",
         on_click="ignore",
@@ -367,31 +368,10 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     else:
         parts = [f"{pos} 純打擊排 {names[a]}，加權改排 {names[b]}" for pos, a, b in diff.changed]
         st.info("加權與純打擊的差異：" + "；".join(parts) + "。", icon=ICON_INFO)
-        with st.expander("加權改排的守位與分數"):
-            st.caption("分數是各球員在該守位的貢獻。完整推薦取決於九席配置。")
-            st.dataframe(weighted_changes(report, diff.changed), hide_index=True)
 
     moves_section(report)
     depth_section(report)
     flip_section(report)
-
-
-def weighted_changes(report: scenario.Report, changed) -> pd.DataFrame:
-    scores = report.outage.weighted.scores
-    names = report.names
-    return pd.DataFrame(
-        [
-            {
-                "守位": pos_label(pos),
-                "配置": label,
-                "球員": names[pid],
-                "進攻（每場得分）": scores.batting.at[pos, pid],
-                "守備偏好分": scores.defense_preference.at[pos, pid],
-            }
-            for pos, pure, weighted in changed
-            for label, pid in (("純打擊", pure), ("加權", weighted))
-        ]
-    )
 
 
 def moves_section(report: scenario.Report) -> None:
@@ -429,7 +409,35 @@ def depth_section(report: scenario.Report) -> None:
     st.dataframe(view, hide_index=True, width="stretch")
 
 
+def weighted_changes_section(report: scenario.Report) -> None:
+    pure, weighted = report.outage.pure, report.outage.weighted
+    changed = coach.compare(pure.best, weighted.best).changed
+    if not changed:
+        return
+    scores = weighted.scores
+    names = report.names
+    with st.expander("加權改排的守位與分數"):
+        st.caption("分數是各球員在該守位的貢獻。完整推薦取決於九席配置。")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "守位": pos_label(pos),
+                        "配置": label,
+                        "球員": names[pid],
+                        "進攻（每場得分）": scores.batting.at[pos, pid],
+                        "守備偏好分": scores.defense_preference.at[pos, pid],
+                    }
+                    for pos, a, b in changed
+                    for label, pid in (("純打擊", a), ("加權", b))
+                ]
+            ),
+            hide_index=True,
+        )
+
+
 def flip_section(report: scenario.Report) -> None:
+    weighted_changes_section(report)
     st.subheader("翻轉區間：推薦對守備重視程度有多敏感")
     names = report.names
     scale = report.scenario.scale
