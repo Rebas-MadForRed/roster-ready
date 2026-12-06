@@ -17,13 +17,14 @@
   - 各守位剩餘可排人數，只剩一人標「單點依賴」。
   - 九席排不滿時列出缺位與只因門檻被排除的人，不估計進攻代價。
   - 推薦陣容用到的缺資料守位會標「以 0 代理」。
-- `tests/test_outage_cli.py`：44 個測試。
+- `tests/test_outage_cli.py`：54 個測試。
 - 依 Codex review 修正（第三個 commit）：`fielding_source` 改核對路徑與 sha256；核對 `target_season`；有限值檢查涵蓋整份 projections；`--fake` 也套用 `--eligibility`；補上跨隊經驗、固定先發缺陣、健康基準無解等測試。
 - 依 Codex 二審修正（第四個 commit）：`draw`、`target_season` 必須是整數且不可缺；`value_per_pa`、守備 `score` 只收數值，布林、字串都擋下；meta 的 `n_draws`、`target_season` 型別也要對。這些情形改回報交接錯誤，不再丟 traceback。
+- 依 Codex 三審建議（第五個 commit）：守位有缺值或混合型別、meta 不是 JSON 物件、players 的 ID 或姓名缺值、fielding 的球季與次數欄不是整數，都改成交接錯誤。
 
 ## 驗證結果
 
-- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（632 passed）。
+- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（642 passed）。
 - 假資料寫成交接檔再讀回，名單、進攻、守備分數都和 `scenario.fake_inputs` 相同，求解結果一致。
 - 命令列手動跑過：假資料單人缺陣、交接檔雙人缺陣（用姓名指定）、單點依賴、兩位捕手都缺陣的無解情形。
 - 還沒有真實 CPBL 交接檔，所以 #11 的「以 demo 球隊實際跑過」還沒做。

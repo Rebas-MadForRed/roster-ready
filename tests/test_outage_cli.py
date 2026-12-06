@@ -237,6 +237,42 @@ def test_handoff_rejects_wrong_types(src, rule, table, columns, message):
         handoff.load(src, A, rule)
 
 
+@pytest.mark.parametrize(
+    ("table", "column", "values", "message"),
+    [
+        ("fielding", "position", [None, "BAD"], "不合法的守位"),
+        ("defense", "position", [None, "BAD"], "不合法的守位"),
+        ("players", "player_name", [None], "player_name 必須是非空字串"),
+        ("players", "player_id", [None], "player_id 必須是非空字串"),
+    ],
+)
+def test_handoff_bad_values_are_reported_not_raised(src, rule, table, column, values, message):
+    # Codex 三審：缺值與混合型別要回報交接錯誤，不能丟出 TypeError。
+    path = getattr(src, table)
+    frame = pd.read_parquet(path)
+    frame[column] = frame[column].astype(object)
+    for i, v in enumerate(values):
+        frame.at[i, column] = v
+    frame.to_parquet(path, index=False)
+    with pytest.raises(handoff.HandoffError, match=message):
+        handoff.load(src, A, rule)
+
+
+@pytest.mark.parametrize("column", ["games", "starts", "season"])
+def test_handoff_fielding_counts_must_be_integers(src, rule, column):
+    edit_parquet(src.fielding, **{column: True})
+    edit_json(src.defense_meta, fielding_source=handoff.fielding_source(src))
+    with pytest.raises(handoff.HandoffError, match=f"fielding 的 {column} 必須是整數"):
+        handoff.load(src, A, rule)
+
+
+@pytest.mark.parametrize("content", ["[]", "null", "2026"])
+def test_handoff_meta_must_be_object(src, rule, content):
+    src.defense_meta.write_text(content, encoding="utf-8")
+    with pytest.raises(handoff.HandoffError, match="必須是 JSON 物件"):
+        handoff.load(src, A, rule)
+
+
 @pytest.mark.parametrize(("key", "value"), [("target_season", 2026.0), ("n_draws", True)])
 def test_handoff_meta_types(src, rule, key, value):
     edit_json(src.projections_meta, **{key: value})

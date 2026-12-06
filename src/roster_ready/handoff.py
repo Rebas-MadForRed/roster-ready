@@ -218,8 +218,22 @@ def _unknown(ids, known: set[str], what: str, problems: list[str]) -> None:
         problems.append(f"{what} 有不在 players 裡的 player_id {bad}")
 
 
+def _outside(values, allowed) -> list[str]:
+    """不在 `allowed` 裡的值（含缺值與非字串），以 repr 排序，避免混合型別無法排序。"""
+    return sorted({repr(v) for v in values if not (isinstance(v, str) and v in allowed)})
+
+
+def _blank(values) -> list[int]:
+    """不是非空字串的列號（從 1 起算）。"""
+    return [i + 1 for i, v in enumerate(values) if not (isinstance(v, str) and v.strip())]
+
+
 def _players(players: pd.DataFrame, problems: list[str]) -> set[str]:
     _require(players, ("player_id", "player_name"), "players")
+    for col in ("player_id", "player_name"):
+        rows = _blank(players[col].tolist())
+        if rows:
+            problems.append(f"players 的 {col} 必須是非空字串，第 {rows[:10]} 列不是")
     ids = players["player_id"].astype(str)
     dup = sorted(set(ids[ids.duplicated()]))
     if dup:
@@ -269,7 +283,11 @@ def _fielding(source: Source, known: set[str], problems: list[str]) -> pd.DataFr
     if bad:
         problems.append(f"fielding 的 cutoff_date 應為 {source.cutoff_date}，收到 {bad}")
     _unknown(fielding["player_id"], known, "fielding", problems)
-    bad_pos = sorted(set(fielding["position"]) - set(FIELD_POSITIONS))
+    for col in ("season", *eligibility.COUNT_COLUMNS):
+        bad_vals = sorted({repr(v) for v in fielding[col].tolist() if not _integer(v)})
+        if bad_vals:
+            problems.append(f"fielding 的 {col} 必須是整數（不可缺、不可為布林），收到 {bad_vals}")
+    bad_pos = _outside(fielding["position"].tolist(), FIELD_POSITIONS)
     if bad_pos:
         problems.append(f"fielding 有不合法的守位 {bad_pos}（DH 不列在 fielding）")
     return fielding
@@ -277,9 +295,12 @@ def _fielding(source: Source, known: set[str], problems: list[str]) -> pd.DataFr
 
 def _meta(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         raise HandoffError(f"{path.name} 不是合法的 JSON：{e}") from e
+    if not isinstance(data, dict):
+        raise HandoffError(f"{path.name} 必須是 JSON 物件，收到 {type(data).__name__}")
+    return data
 
 
 def sha256(path: Path) -> str:
@@ -409,17 +430,17 @@ def _defense(
     if bad_tier:
         problems.append(f"{where} 只能是第一層 {TRUST!r}，收到 {bad_tier}")
     _unknown(scores["player_id"], known, where, problems)
-    bad_pos = sorted(set(scores["position"]) - set(FIELD_POSITIONS))
+    bad_pos = _outside(scores["position"].tolist(), FIELD_POSITIONS)
     if bad_pos:
         problems.append(f"{where} 有不合法的守位 {bad_pos}（DH 沒有守備分數）")
     dup = scores[scores.duplicated(["player_id", "position"], keep=False)]
     if not dup.empty:
-        pairs = sorted(set(zip(dup["player_id"], dup["position"], strict=True)))
+        pairs = sorted(set(zip(dup["player_id"], dup["position"], strict=True)), key=repr)
         problems.append(f"{where} 有重複的球員 × 守位 {pairs}")
     finite = scores["score"].map(_finite)
     if not finite.all():
         bad_rows = scores.loc[~finite]
-        pairs = sorted(zip(bad_rows["player_id"], bad_rows["position"], strict=True))
+        pairs = sorted(zip(bad_rows["player_id"], bad_rows["position"], strict=True), key=repr)
         problems.append(f"{where} 的 score 不是有限數值 {pairs}")
 
     table = pd.DataFrame(0.0, index=roster, columns=list(FIELD_POSITIONS))
