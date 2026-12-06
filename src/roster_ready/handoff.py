@@ -31,6 +31,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from roster_ready import eligibility, fake_data, scenario
@@ -130,7 +131,7 @@ class Handoff:
 
 def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff:
     """讀取並檢查一組交接檔。有任何不一致就丟 `HandoffError`，列出全部問題。"""
-    if not (isinstance(a, int | float) and math.isfinite(a) and a > 0):
+    if not (_finite(a) and a > 0):
         raise HandoffError(f"a（每個棒次每場的平均打席數）必須是正數，收到 {a!r}")
     _check_dates(source)
     missing_files = [
@@ -328,8 +329,10 @@ def _projections(
         "target_season": season,
     }
     for key, want in expect.items():
-        if meta.get(key) != want:
-            problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {meta.get(key)!r}")
+        got = meta.get(key)
+        # 型別也要相同：JSON 的 2026.0、true 不能當成 2026、1。
+        if got != want or type(got) is not type(want):
+            problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {got!r}")
 
     proj = pd.read_parquet(source.projections)
     _require(proj, PROJECTION_COLUMNS, source.projections.name)
@@ -338,11 +341,14 @@ def _projections(
     bad = sorted(set(proj["model_version"].astype(str)) - {source.model_version})
     if bad:
         problems.append(f"{where} 的 model_version 應為 {source.model_version}，收到 {bad}")
-    if not (proj["draw"] == 0).all():
-        problems.append(f"{where}：固定 Marcel 只能有 draw = 0")
-    seasons = sorted(set(proj["target_season"].tolist()))
-    if seasons != [season]:
-        problems.append(f"{where} 的 target_season 應全為名單日期的球季 {season}，收到 {seasons}")
+    if not all(_integer(v) and v == 0 for v in proj["draw"].tolist()):
+        problems.append(f"{where}：固定 Marcel 每列都要是 draw = 0（整數、不可缺）")
+    seasons = proj["target_season"].tolist()
+    if not all(_integer(v) and v == season for v in seasons):
+        got = sorted({repr(v) for v in seasons})
+        problems.append(
+            f"{where} 的 target_season 應全為名單日期的球季 {season}（整數），收到 {got}"
+        )
     # 整份表都要是有限數值（交接檢查 4），不只名單球員。
     finite = proj["value_per_pa"].map(_finite)
     if not finite.all():
@@ -364,11 +370,16 @@ def _projections(
     return pd.Series(values, name="value_per_pa", dtype=float)
 
 
+def _integer(v) -> bool:
+    """整數（不含布林、浮點數、字串與缺值）。"""
+    return isinstance(v, int | np.integer) and not isinstance(v, bool | np.bool_)
+
+
 def _finite(v) -> bool:
-    try:
-        return v is not None and math.isfinite(float(v))
-    except (TypeError, ValueError):
+    """有限的數值（float 或整數）。布林、字串（包括 "0.1"）、缺值、NaN、無限值都不算。"""
+    if isinstance(v, bool | np.bool_) or not isinstance(v, int | float | np.integer | np.floating):
         return False
+    return math.isfinite(float(v))
 
 
 def _defense(

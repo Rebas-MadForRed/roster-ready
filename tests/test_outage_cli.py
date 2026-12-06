@@ -205,6 +205,45 @@ def test_fielding_from_other_teams_counts_and_sha_is_rechecked(src, rule):
     assert elig.at["FK012", "SS"]
 
 
+def edit_parquet(path: Path, **columns):
+    """改 parquet 的整欄；值可以是常數、list 或 pandas array。"""
+    table = pd.read_parquet(path)
+    table.assign(**{k: (v(table) if callable(v) else v) for k, v in columns.items()}).to_parquet(
+        path, index=False
+    )
+
+
+def with_na(dtype, value):
+    return lambda t: pd.array([pd.NA] + [value] * (len(t) - 1), dtype=dtype)
+
+
+@pytest.mark.parametrize(
+    ("table", "columns", "message"),
+    [
+        ("projections", {"draw": with_na("Int64", 0)}, "draw = 0"),
+        ("projections", {"target_season": with_na("Int64", 2026)}, "target_season"),
+        ("projections", {"target_season": "2026"}, "target_season"),
+        ("projections", {"target_season": 2026.0}, "target_season"),
+        ("projections", {"value_per_pa": lambda t: t["value_per_pa"].astype(str)}, "空值或無限值"),
+        ("projections", {"value_per_pa": lambda t: t["value_per_pa"] > 0}, "空值或無限值"),
+        ("defense", {"score": lambda t: t["score"].astype(str)}, "score 不是有限數值"),
+        ("defense", {"score": lambda t: t["score"] > 0}, "score 不是有限數值"),
+    ],
+)
+def test_handoff_rejects_wrong_types(src, rule, table, columns, message):
+    # Codex 二審：缺值、字串、布林不能混過去，也不能讓程式丟出 traceback。
+    edit_parquet(getattr(src, table), **columns)
+    with pytest.raises(handoff.HandoffError, match=message):
+        handoff.load(src, A, rule)
+
+
+@pytest.mark.parametrize(("key", "value"), [("target_season", 2026.0), ("n_draws", True)])
+def test_handoff_meta_types(src, rule, key, value):
+    edit_json(src.projections_meta, **{key: value})
+    with pytest.raises(handoff.HandoffError, match=key):
+        handoff.load(src, A, rule)
+
+
 def test_handoff_lists_every_problem(src, rule):
     edit_json(src.projections_meta, n_draws=100)
     edit_json(src.defense_meta, tier="conversion")
@@ -222,7 +261,7 @@ def test_handoff_dates_files_and_a(src, rule):
     src.defense.unlink()
     with pytest.raises(handoff.HandoffError, match="找不到交接檔"):
         handoff.load(src, A, rule)
-    for bad in (0, -1.0, float("nan")):
+    for bad in (0, -1.0, float("nan"), True, "4.2"):
         with pytest.raises(handoff.HandoffError, match="a（每個棒次"):
             handoff.load(src, bad, rule)
 
