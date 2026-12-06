@@ -1,7 +1,7 @@
 # 2026-12-07 回測：模型建議和實際調度的比較（#24）
 
 - 作者：Claude Code
-- Branch／PR：`claude/backtest-compare`／#（待補）
+- Branch／PR：`claude/backtest-compare`／#37
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
