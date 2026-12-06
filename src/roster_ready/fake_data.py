@@ -35,6 +35,27 @@ _PROFILES: dict[str, tuple[str, dict[str, tuple[int, int]]]] = {
 
 _SEASONS = (2025, 2026)
 
+# player_id -> 背號。只給介面的背號頭像用（照片來源確定前的佔位），不進任何計算。
+# 假背號，不對應真實球員；外部補強候選人（X-）沒有背號。
+FAKE_JERSEY_NO: dict[str, int] = {
+    "FK001": 2,
+    "FK002": 27,
+    "FK003": 34,
+    "FK004": 4,
+    "FK005": 6,
+    "FK006": 5,
+    "FK007": 13,
+    "FK008": 24,
+    "FK009": 1,
+    "FK010": 23,
+    "FK011": 31,
+    "FK012": 9,
+    "FK013": 44,
+    "FK014": 61,
+    "FK015": 15,
+    "FK101": 66,
+}
+
 # 求解器（#10）示範用的每場平均打席數 a；真實值由訓練期資料計算（architecture.md「目標函數」）。
 FAKE_PA_PER_GAME = 4.2
 
@@ -88,6 +109,18 @@ def fake_defense() -> pd.DataFrame:
     for (pid, pos), value in _DEFENSE.items():
         table.at[pid, pos] = value
     return table
+
+
+def fake_defense_missing() -> frozenset[tuple[str, str]]:
+    """`fake_defense` 裡以 0 代理的（球員, 守位）配對，也就是沒寫在 `_DEFENSE` 的組合。
+
+    資料交接約定：無紀錄者用 0 作平均代理並標示缺資料。求解照樣用 0，介面用這份標示「沒有資料」。
+    """
+    from roster_ready.eligibility import FIELD_POSITIONS
+
+    return frozenset(
+        (pid, pos) for pid in _PROFILES for pos in FIELD_POSITIONS if (pid, pos) not in _DEFENSE
+    )
 
 
 def fake_players() -> pd.DataFrame:

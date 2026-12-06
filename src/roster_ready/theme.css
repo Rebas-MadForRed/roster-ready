@@ -336,3 +336,83 @@ h3 {
   padding-left: 1.5rem;
   padding-right: 1.5rem;
 }
+
+/* ---------- 球員資訊視窗（st.dialog，設計系統 PlayerSheet） ---------- */
+/* 背號頭像：照片來源確定前的佔位；中性灰，不用球隊色 */
+.rr-who {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.rr-avatar {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--rr-fill);
+  color: var(--rr-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+}
+.rr-avatar .n {
+  font-family: var(--rr-font-display);
+  font-weight: 700;
+  font-size: 26px;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.rr-avatar svg {
+  width: 36px;
+  height: 36px;
+  color: var(--rr-ink-muted);
+}
+.rr-who p {
+  margin: 0;
+}
+.rr-who .role,
+.rr-who .sub {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--rr-ink-muted);
+  font-weight: 600;
+}
+.rr-who .sub {
+  font-weight: 400;
+}
+.rr-who .name {
+  font-family: var(--rr-font-display);
+  font-size: 1.75rem;
+  line-height: 2.125rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+/* 數字列表：左標籤、右數值，列間細線（Streamlit 的 markdown 容器預設 margin-bottom -1rem，會疊在一起） */
+.st-key-sheet_facts [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0;
+}
+.st-key-sheet_facts [data-testid="stMarkdownContainer"] p {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0;
+  padding: 0.625rem 0;
+  border-bottom: 0.5px solid var(--rr-line);
+}
+.st-key-sheet_facts [data-testid="stElementContainer"]:last-child [data-testid="stMarkdownContainer"] p {
+  border-bottom: 0;
+}
+.st-key-sheet_facts span {
+  color: var(--rr-ink-muted);
+  font-size: 0.9375rem;
+}
+.st-key-sheet_facts b {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+[data-testid="stDialog"] [role="dialog"] {
+  border-radius: 18px;
+}

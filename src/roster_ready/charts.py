@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import altair as alt
@@ -95,6 +96,329 @@ def flip_timeline(
     return (
         alt.layer(bars, labels, rules, tick_text, now_rule, now_text)
         .properties(height=110)
+        .configure_view(stroke=None)
+        .configure(background="transparent")
+    )
+
+
+# --- 球場圖（設計系統 FieldDiagram） ---
+#
+# 俯視球場，本壘在下。座標是 640 寬的畫布單位，y 向下增加；只畫 y 60–536（外野弧線以上沒有東西）。
+# 守位膠囊的變動底色、移防箭頭、缺陣灰字、單點依賴的意思和表格相同；球場只用淺灰線條，
+# 不畫綠草地和土色內野，避免顏色被讀成好壞。
+
+FIELD_XY: dict[str, tuple[float, float]] = {
+    "C": (320, 494),
+    "1B": (446, 336),
+    "2B": (384, 246),
+    "3B": (194, 336),
+    "SS": (256, 246),
+    "LF": (150, 168),
+    "CF": (320, 96),
+    "RF": (490, 168),
+    "DH": (572, 494),
+}
+FIELD_X = (0.0, 640.0)
+FIELD_Y = (60.0, 536.0)
+FIELD_WIDTH = 600  # 像素；高度依比例
+FIELD_K = FIELD_WIDTH / (FIELD_X[1] - FIELD_X[0])  # 每個畫布單位幾像素
+PILL_H = 50
+FIELD_LINE = "#c7c7cc"
+FIELD_FILL = "#f5f5f7"
+CARD = "#ffffff"
+CHANGED = "#dbe7f7"
+CHANGED_STROKE = "#9fbbe0"
+ERROR_BG = "#fdecec"
+ERROR_INK = "#b3261e"
+WARN_BG = "#fff6dc"
+WARN_INK = "#7a4f00"
+EMPTY_LABEL = "❌ 無人可排"
+SINGLE_POINT_LABEL = "⚠ 單點依賴"
+
+
+def text_width(text: str, size: float) -> float:
+    """估計文字寬度（像素）：中日韓字與 emoji 一字一個字級寬，其他約 0.56 個。"""
+    return sum(size if ord(ch) > 255 else size * 0.56 for ch in text)
+
+
+def field_moves(
+    base: Mapping[str, str | None], now: Mapping[str, str | None]
+) -> list[tuple[str, str, str]]:
+    """兩套配置都先發、但換了守位的球員：(player_id, 原守位, 新守位)。從板凳進來的人不畫箭頭。"""
+    before = {pid: pos for pos, pid in base.items() if pid}
+    out = []
+    for pos, pid in now.items():
+        if pid and pid in before and before[pid] != pos:
+            out.append((pid, before[pid], pos))
+    return out
+
+
+def field_data(
+    base: Mapping[str, str | None],
+    now: Mapping[str, str | None],
+    names: Mapping[str, str],
+    absent: tuple[str, ...] = (),
+    single_points: tuple[str, ...] = (),
+) -> dict[str, pd.DataFrame]:
+    """球場圖各圖層的資料：膠囊、缺陣註記、單點依賴、移防箭頭。
+
+    `base` 是比較基準（健康基準或「不補強」），`now` 是要畫的配置；值為 None 表示這席排不滿。
+    """
+    pills, notes, badges = [], [], []
+    halves: dict[str, float] = {}  # 每個膠囊的半寬（畫布單位），箭頭依實際邊界裁切
+    for pos, (x, y) in FIELD_XY.items():
+        pid = now.get(pos)
+        name = names.get(pid, pid) if pid else EMPTY_LABEL
+        state = "empty" if not pid else ("changed" if base.get(pos) != pid else "same")
+        half = max(84.0, text_width(name, 17) / FIELD_K + 28) / 2
+        halves[pos] = half
+        pills.append(
+            {
+                "position": pos,
+                "player_id": pid or "",
+                "name": name,
+                "state": state,
+                "x": x,
+                "y": y,
+                "x1": x - half,
+                "x2": x + half,
+                "y1": y - PILL_H / 2,
+                "y2": y + PILL_H / 2,
+                "pos_y": y - 9,
+                "name_y": y + 11,
+            }
+        )
+        gone = base.get(pos)
+        if gone and gone in absent and gone != pid:
+            note = f"{names.get(gone, gone)} 缺陣"
+            nhalf = (text_width(note, 14) / FIELD_K + 16) / 2
+            top = y + PILL_H / 2 + 4
+            notes.append(
+                {
+                    "position": pos,
+                    "player_id": gone,
+                    "name": note,
+                    "x": x,
+                    "y": top + 11,
+                    "x1": x - nhalf,
+                    "x2": x + nhalf,
+                    "y1": top,
+                    "y2": top + 22,
+                    "sx1": x - nhalf + 8,
+                    "sx2": x + nhalf - 8,
+                }
+            )
+        if pos != "DH" and pos in single_points:
+            bx = x + half - 8
+            badges.append(
+                {"x": bx + 38, "y": y - PILL_H / 2, "x1": bx - 4, "x2": bx + 82, "label": ""}
+            )
+    arrows, heads = [], []
+    for i, (pid, a, b) in enumerate(field_moves(base, now)):
+        (ax, ay), (bx, by) = FIELD_XY[a], FIELD_XY[b]
+        mx, my, dx, dy = (ax + bx) / 2, (ay + by) / 2, bx - ax, by - ay
+        length = (dx * dx + dy * dy) ** 0.5
+        cx, cy = mx - dy / length * 40, my + dx / length * 40
+        if cy < my:  # 弧線往下彎，避開上方的膠囊
+            cx, cy = mx + dy / length * 40, my - dx / length * 40
+        pts = [_quad((ax, ay), (cx, cy), (bx, by), t / 24) for t in range(25)]
+        pts = [
+            p
+            for p in pts
+            if _outside_pill(p, (ax, ay), halves[a]) and _outside_pill(p, (bx, by), halves[b])
+        ]
+        if len(pts) < 2:  # 兩個膠囊寬到幾乎相接時畫不下箭頭；移防鏈仍有文字
+            continue
+        for j, (px, py) in enumerate(pts):
+            arrows.append({"move": i, "order": j, "x": px, "y": py})
+        (px, py), (qx, qy) = pts[-2], pts[-1]
+        angle = math.degrees(math.atan2(qx - px, -(qy - py)))
+        heads.append({"move": i, "x": qx, "y": qy, "angle": angle, "player_id": pid})
+    return {
+        "pills": pd.DataFrame(pills),
+        "notes": pd.DataFrame(notes, columns=list(NOTE_COLUMNS)),
+        "badges": pd.DataFrame(badges, columns=["x", "y", "x1", "x2", "label"]),
+        "arrows": pd.DataFrame(arrows, columns=["move", "order", "x", "y"]),
+        "heads": pd.DataFrame(heads, columns=["move", "x", "y", "angle", "player_id"]),
+    }
+
+
+NOTE_COLUMNS = ("position", "player_id", "name", "x", "y", "x1", "x2", "y1", "y2", "sx1", "sx2")
+
+
+def _quad(a, c, b, t):
+    u = 1 - t
+    return (
+        u * u * a[0] + 2 * u * t * c[0] + t * t * b[0],
+        u * u * a[1] + 2 * u * t * c[1] + t * t * b[1],
+    )
+
+
+def _outside_pill(p, center, half: float, pad: float = 6) -> bool:
+    return abs(p[0] - center[0]) > half + pad or abs(p[1] - center[1]) > PILL_H / 2 + pad
+
+
+def _field_ground() -> list[alt.Chart]:
+    """球場底圖：界內區、內野菱形、內野弧線、壘包、DH 虛線框。"""
+    xs = [60 + i * 520 / 104 for i in range(105)]
+    fair = pd.DataFrame(
+        {
+            "x": xs,
+            # 下緣是兩條界線，上緣是外野弧線（二次貝茲曲線 (60,210)–(320,-70)–(580,210)）
+            "lo": [470 - abs(x - 320) for x in xs],
+            "hi": [_arc_y(x) for x in xs],
+        }
+    )
+    ix = [232 + i * 176 / 88 for i in range(89)]
+    infield = pd.DataFrame(
+        {"x": ix, "lo": [470 - abs(x - 320) for x in ix], "hi": [294 + abs(x - 320) for x in ix]}
+    )
+    arc = pd.DataFrame(
+        [
+            {
+                "order": i,
+                **dict(
+                    zip(("x", "y"), _quad((196, 346), (320, 210), (444, 346), i / 30), strict=True)
+                ),
+            }
+            for i in range(31)
+        ]
+    )
+    bases = pd.DataFrame({"x": [408, 320, 232, 320], "y": [382, 294, 382, 472]})
+    dh = pd.DataFrame({"x1": [508], "x2": [636], "y1": [462], "y2": [530]})
+    band = {"x": _fx("x"), "y": _fy("lo"), "y2": "hi:Q"}
+    return [
+        alt.Chart(fair)
+        .mark_area(fill=FIELD_FILL, stroke=FIELD_LINE, strokeWidth=1.5)
+        .encode(**band),
+        alt.Chart(infield).mark_area(fill=CARD, stroke=FIELD_LINE, strokeWidth=1.5).encode(**band),
+        alt.Chart(arc)
+        .mark_line(stroke="#d1d1d6", strokeWidth=1.5, strokeDash=[4, 5])
+        .encode(x=_fx("x"), y=_fy("y"), order="order:Q"),
+        alt.Chart(bases)
+        .mark_point(
+            shape="square",
+            angle=45,
+            size=110,
+            filled=True,
+            fill=CARD,
+            stroke="#aeaeb2",
+            strokeWidth=1.5,
+        )
+        .encode(x=_fx("x"), y=_fy("y")),
+        alt.Chart(dh)
+        .mark_rect(fill=None, stroke="#d1d1d6", strokeWidth=1.5, strokeDash=[4, 4], cornerRadius=12)
+        .encode(x=_fx("x1"), x2="x2:Q", y=_fy("y1"), y2="y2:Q"),
+    ]
+
+
+def _arc_y(x: float) -> float:
+    # 對 (60,210)–(320,-70)–(580,210) 的二次曲線，x 對 t 是線性的：x = 60 + 520 t
+    t = (x - 60) / 520
+    return (1 - t) ** 2 * 210 + 2 * (1 - t) * t * -70 + t * t * 210
+
+
+def _fx(field: str) -> alt.X:
+    return alt.X(
+        f"{field}:Q", scale=alt.Scale(domain=list(FIELD_X), nice=False, zero=False), axis=None
+    )
+
+
+def _fy(field: str) -> alt.Y:
+    return alt.Y(
+        f"{field}:Q",
+        scale=alt.Scale(domain=list(FIELD_Y), nice=False, zero=False, reverse=True),
+        axis=None,
+    )
+
+
+def field_chart(data: Mapping[str, pd.DataFrame], label: str = "守備位置圖") -> alt.LayerChart:
+    """球場圖。最上層是透明的點選層：點守位膠囊或缺陣註記，選取參數 `player` 回傳 player_id。
+
+    Streamlit：`st.altair_chart(chart, on_select=..., selection_mode="player")`。
+    """
+    pills, notes, badges = data["pills"], data["notes"], data["badges"]
+    fill = alt.Color(
+        "state:N",
+        scale=alt.Scale(domain=["same", "changed", "empty"], range=[CARD, CHANGED, ERROR_BG]),
+        legend=None,
+    )
+    stroke = alt.Stroke(
+        "state:N",
+        scale=alt.Scale(
+            domain=["same", "changed", "empty"], range=["#d8d8dc", CHANGED_STROKE, ERROR_INK]
+        ),
+        legend=None,
+    )
+    text_color = alt.Color(
+        "state:N",
+        scale=alt.Scale(domain=["same", "changed", "empty"], range=[INK, INK, ERROR_INK]),
+        legend=None,
+    )
+    box = {"x": _fx("x1"), "x2": "x2:Q", "y": _fy("y1"), "y2": "y2:Q"}
+    layers = _field_ground()
+    if not data["arrows"].empty:
+        layers += [
+            alt.Chart(data["arrows"])
+            .mark_line(stroke=INK, strokeWidth=2)
+            .encode(x=_fx("x"), y=_fy("y"), detail="move:N", order="order:Q"),
+            alt.Chart(data["heads"])
+            .mark_point(shape="triangle", size=90, filled=True, fill=INK, stroke=None, opacity=1)
+            .encode(x=_fx("x"), y=_fy("y"), angle=alt.Angle("angle:Q", scale=None)),
+        ]
+    layers += [
+        alt.Chart(pills)
+        .mark_rect(cornerRadius=12, strokeWidth=1)
+        .encode(**box, fill=fill, stroke=stroke),
+        alt.Chart(pills)
+        .mark_text(fontSize=12, fontWeight=600, color=INK_MUTED, baseline="middle")
+        .encode(x=_fx("x"), y=_fy("pos_y"), text="position:N"),
+        alt.Chart(pills)
+        .mark_text(fontSize=17, fontWeight=600, baseline="middle")
+        .encode(x=_fx("x"), y=_fy("name_y"), text="name:N", color=text_color),
+    ]
+    if not notes.empty:
+        layers += [
+            alt.Chart(notes)
+            .mark_rect(cornerRadius=6, fill=CARD, stroke="#e3e3e6", strokeWidth=1)
+            .encode(**box),
+            alt.Chart(notes)
+            .mark_text(fontSize=14, color=INK_MUTED, baseline="middle")
+            .encode(x=_fx("x"), y=_fy("y"), text="name:N"),
+            # Vega 的文字不支援刪除線，用一條細線代替
+            alt.Chart(notes)
+            .mark_rule(color=INK_MUTED, strokeWidth=1)
+            .encode(x=_fx("sx1"), x2="sx2:Q", y=_fy("y")),
+        ]
+    if not badges.empty:
+        badges = badges.assign(label=SINGLE_POINT_LABEL, y1=badges["y"] - 12, y2=badges["y"] + 12)
+        layers += [
+            alt.Chart(badges)
+            .mark_rect(cornerRadius=12, fill=WARN_BG, stroke="#d9c48f", strokeWidth=1)
+            .encode(**box),
+            alt.Chart(badges)
+            .mark_text(fontSize=12, fontWeight=600, color=WARN_INK, baseline="middle")
+            .encode(x=_fx("x"), y=_fy("y"), text="label:N"),
+        ]
+    # 點選層：在所有圖層之上，透明，涵蓋膠囊與缺陣註記
+    hits = pd.concat(
+        [
+            pills.loc[pills["player_id"] != "", ["player_id", "name", "x1", "x2", "y1", "y2"]],
+            notes[["player_id", "name", "x1", "x2", "y1", "y2"]],
+        ],
+        ignore_index=True,
+    )
+    pick = alt.selection_point(name="player", fields=["player_id"], on="click", empty=False)
+    layers.append(
+        alt.Chart(hits)
+        .mark_rect(fill="#ffffff", fillOpacity=0.001, cursor="pointer")
+        .encode(**box, tooltip=[alt.Tooltip("name:N", title="點開看資訊")])
+        .add_params(pick)
+    )
+    height = round(FIELD_K * (FIELD_Y[1] - FIELD_Y[0]))
+    return (
+        alt.layer(*layers)
+        .properties(width=FIELD_WIDTH, height=height, description=label)
         .configure_view(stroke=None)
         .configure(background="transparent")
     )

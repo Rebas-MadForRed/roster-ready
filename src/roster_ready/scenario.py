@@ -42,6 +42,9 @@ class Inputs:
     assumed_positions: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # 補強候選人表（資料交接約定 3.6）；有紀錄者的 fielding、projections、守備分數放在上面各表中。
     candidates: pd.DataFrame | None = None
+    # `defense` 裡以 0 代理的（球員, 守位）配對（資料交接約定：無紀錄用 0 代理並標示缺資料）。
+    # 只給介面標示用，不影響求解。
+    defense_missing: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def roster(self) -> list[str]:
@@ -73,6 +76,7 @@ def fake_inputs(root: Path = ROOT) -> Inputs:
         ),
         defense=pd.concat([defense, extra]),
         candidates=fake_data.fake_candidates(),
+        defense_missing=fake_data.fake_defense_missing(),
         a=fake_data.FAKE_PA_PER_GAME,
         rule=eligibility.load_rule(root / "config/eligibility.toml"),
         is_fake=True,
