@@ -1,7 +1,7 @@
 # 2026-12-07 匯出 JSON 標示資料來源與授權（#11）
 
 - 作者：Claude Code
-- Branch／PR：`claude/export-attribution`／#（開 PR 後補）
+- Branch／PR：`claude/export-attribution`／#38
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
