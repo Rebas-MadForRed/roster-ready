@@ -16,11 +16,12 @@
   - 文字固定附上限制：不宣稱建議實際更好、不宣稱因果；評估期間成績待 D12；只用缺陣日前資料，固定 Marcel 沒有可信區間。
 - 案例檔讀取 `load_cases`：一列一個案例，欄位 `case_id, team_id, absence_date, absent, kind, purpose, source, note, C…DH`，多位缺陣以 `;` 分隔。格式是暫定，給 #12 整理案例用。
 - `python -m roster_ready.backtest --fake`：假資料示範（假游擊缺陣，球隊讓假二壘守 SS）。
-- `tests/test_backtest.py`：15 個測試。
+- `tests/test_backtest.py`：19 個測試。
+- 依 Codex review 修正（第三個 commit）：實際調度的進攻與偏好分改用求解器同一套分數表（權重 0 的守位不讀守備分數，原本會在缺守備欄時當掉）；`absence_date` 必須是有效日期；表格的差異星號依 player_id 判斷，同名不同人也會標出。
 
 ## 驗證結果
 
-- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（603 passed）。
+- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（607 passed）。
 - 假資料案例手動跑過平衡與重守備兩組設定，差值與手算一致。
 
 ## 決策與假設

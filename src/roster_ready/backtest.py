@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -68,6 +69,12 @@ class Case:
     note: str = ""
 
     def __post_init__(self) -> None:
+        try:
+            dt.date.fromisoformat(self.absence_date)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"{self.case_id}：absence_date 必須是 YYYY-MM-DD，收到 {self.absence_date!r}"
+            ) from e
         if self.kind not in KINDS:
             raise ValueError(f"{self.case_id}：kind 只能是 {KINDS}，收到 {self.kind!r}")
         if self.purpose not in PURPOSES:
@@ -167,12 +174,17 @@ def compare(report: scenario.Report, case: Case) -> Comparison:
 
     actual_batting = actual_preference = None
     if all(p.known for p in pairs):
-        actual_batting = math.fsum(
-            inputs.a * float(inputs.value_per_pa[case.actual[pos]]) for pos in POSITIONS
+        # 用求解器同一套分數表：權重 0 的守位不讀守備分數，缺資料以 0 代理，和建議完全同一基準。
+        scores = sv.build_scores(
+            inputs.roster,
+            inputs.value_per_pa,
+            inputs.a,
+            weights=report.scenario.weights,
+            defense=inputs.defense,
         )
-        weights = report.scenario.weights
+        actual_batting = math.fsum(scores.batting.at[p, case.actual[p]] for p in POSITIONS)
         actual_preference = math.fsum(
-            weights[pos] * _trust(inputs, case.actual[pos], pos) for pos in FIELD_POSITIONS
+            scores.defense_preference.at[p, case.actual[p]] for p in POSITIONS
         )
 
     sides = []
@@ -186,13 +198,6 @@ def compare(report: scenario.Report, case: Case) -> Comparison:
                 pref_gap = best.defense_preference - actual_preference
             sides.append(Side(kind, best, same, batting_gap, pref_gap))
     return Comparison(case, report, tuple(pairs), actual_batting, actual_preference, tuple(sides))
-
-
-def _trust(inputs: scenario.Inputs, pid: str, pos: str) -> float:
-    if pid not in inputs.defense.index:
-        return 0.0
-    value = float(inputs.defense.at[pid, pos])
-    return 0.0 if math.isnan(value) else value  # 求解時缺資料以 0 代理（solver.build_scores）
 
 
 # --- 案例檔 ---
@@ -280,7 +285,8 @@ def comparison_text(cmp: Comparison, names: Mapping[str, str]) -> str:
         row = [_name(pair.player_id, names)]
         if cmp.feasible:
             row += [names[s.lineup.assignment[pair.position]] for s in cmp.sides]
-        mark = "" if len(set(row)) == 1 else " *"
+        ids = {pair.player_id, *(s.lineup.assignment[pair.position] for s in cmp.sides)}
+        mark = "" if len(ids) == 1 else " *"  # 依 player_id 判斷，同名不同人也標出
         lines.append(f"  {pair.position:<3} {'｜'.join(row)}{mark}")
     lines.append("")
 

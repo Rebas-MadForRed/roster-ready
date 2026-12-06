@@ -146,6 +146,8 @@ def test_compare_refuses_hypothetical_and_mismatched_cases(inputs, scale, settin
         ({"absent": ()}, "沒有缺陣球員"),
         ({"purpose": "demo"}, "purpose"),
         ({"kind": "guess"}, "kind"),
+        ({"absence_date": "2026-02-30"}, "absence_date"),
+        ({"absence_date": ""}, "absence_date"),
     ],
 )
 def test_case_validation(changes, message):
@@ -187,3 +189,27 @@ def test_cli_fake(capsys):
     out = capsys.readouterr().out
     assert "案例 fake-ss" in out and "一致性（加權）：7／9 個守位一致" in out
     assert backtest.main(["--fake", "--setting", "nope"]) == 2
+
+
+def test_zero_weight_position_without_defense_column(inputs, scale, settings):
+    # Codex 審查：C 設為重打擊（權重 0）時，求解器不需要 C 的守備分數；比較也不能因此當掉。
+    custom = dataclasses.replace(inputs, defense=inputs.defense.drop(columns=["C"]))
+    s = settings["example_balanced"]
+    levels = {**s.level, "C": "offense"}
+    case = backtest.fake_case()
+    sc = scenario.Scenario(levels, scale, dict(s.min_starts), absent=case.absent)
+    cmp = backtest.compare(scenario.run(custom, sc), case)
+    weighted = cmp.side("weighted")
+    assert weighted.preference_gap == pytest.approx(
+        weighted.lineup.defense_preference - cmp.actual_preference
+    )
+
+
+def test_difference_mark_uses_player_id(inputs, scale, settings):
+    # 不同人同名時，表格仍要標出差異。
+    cmp = run(inputs, scale, settings, backtest.fake_case())
+    names = {**inputs.names, "FK015": inputs.names["FK004"]}  # 假內野替補改成和假二壘同名
+    line = next(
+        ln for ln in backtest.comparison_text(cmp, names).splitlines() if ln.startswith("  2B")
+    )
+    assert line.endswith(" *")
