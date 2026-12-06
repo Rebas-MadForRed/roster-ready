@@ -29,6 +29,7 @@ from roster_ready.eligibility import (
     POSITIONS,
     RECORD,
 )
+from roster_ready.outage_export import export_json
 
 ROOT = scenario.ROOT
 THEME_CSS = Path(__file__).with_name("theme.css")
@@ -326,6 +327,13 @@ def absent_picker(inputs: scenario.Inputs, unavailable) -> tuple[str, ...]:
 def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     names = inputs.names
     report = scenario.run(inputs, sc)
+    st.download_button(
+        "下載缺陣結果與設定",
+        data=export_json(report),
+        file_name="roster-ready-outage.json",
+        mime="application/json",
+        on_click="ignore",
+    )
     if not report.healthy.feasible:
         show_infeasible(report.healthy.pure, names, "健康基準")
         return
@@ -567,7 +575,35 @@ def depth_section(report: scenario.Report) -> None:
     st.dataframe(view, hide_index=True, width="stretch")
 
 
+def weighted_changes_section(report: scenario.Report) -> None:
+    pure, weighted = report.outage.pure, report.outage.weighted
+    changed = coach.compare(pure.best, weighted.best).changed
+    if not changed:
+        return
+    scores = weighted.scores
+    names = report.names
+    with st.expander("加權改排的守位與分數"):
+        st.caption("分數是各球員在該守位的貢獻。完整推薦取決於九席配置。")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "守位": pos_label(pos),
+                        "配置": label,
+                        "球員": names[pid],
+                        "進攻（每場得分）": scores.batting.at[pos, pid],
+                        "守備偏好分": scores.defense_preference.at[pos, pid],
+                    }
+                    for pos, a, b in changed
+                    for label, pid in (("純打擊", a), ("加權", b))
+                ]
+            ),
+            hide_index=True,
+        )
+
+
 def flip_section(report: scenario.Report) -> None:
+    weighted_changes_section(report)
     st.subheader("翻轉區間：推薦對守備重視程度有多敏感")
     names = report.names
     scale = report.scenario.scale
