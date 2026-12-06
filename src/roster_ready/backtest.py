@@ -1,0 +1,355 @@
+"""真實缺陣案例回測：模型建議和球隊實際調度的比較（#24 的 B 線部分）。
+
+依 docs/architecture.md「真實案例回測」，每個案例呈現三件事，這裡做第 1、3 件：
+
+1. 模型建議與球隊實際調度是否一致（逐守位；純打擊與加權各比一次）。
+2. 實際上場球員在評估期間的成績與預估的差距：評估期間與分母待決定（D12），需要缺陣後的
+   比賽資料，這裡不做。
+3. 在模型內比較實際調度與模型建議的預估進攻點估計差值（只計進攻；守備偏好分另列）。
+
+界線：
+
+- 只用缺陣日前的資料：回測的截止日就是缺陣日（呼叫端負責用截止日的交接檔建 `Inputs`）。
+- 模型推薦但沒上場的球員沒有實際結果，不宣稱推薦方案實際更好，也不宣稱因果。
+- 同一案例也用來校準權重（D8）時，結果標為「開發性案例演示」，不作為獨立驗證。
+- 假設案例（`kind = hypothetical`）不計入回測。
+- 實際上場者不在名單或沒有進攻預估時，不補造預估：模型內的進攻差值留空並說明原因。
+- 實際調度若有模型判定不能排的配對（沒有資格、不可用、未達門檻），照實列出，不修改實際陣容。
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pandas as pd
+
+from roster_ready import coach, scenario
+from roster_ready import solver as sv
+from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
+
+PURPOSES: tuple[str, ...] = ("backtest", "calibration", "both")  # 回測、校準權重、兩者都用
+KINDS: tuple[str, ...] = ("real", "hypothetical")
+CASE_COLUMNS: tuple[str, ...] = (
+    "case_id",
+    "team_id",
+    "absence_date",
+    "absent",
+    "kind",
+    "purpose",
+    "source",
+    "note",
+    *POSITIONS,
+)
+DEV_DEMO = "開發性案例演示"
+
+REASON_TEXT = {
+    sv.ELIGIBILITY: "沒有這個守位的紀錄資格",
+    sv.AVAILABILITY: "名單上不可用或缺陣",
+    sv.FIXED: "和固定先發衝突",
+    sv.MIN_STARTS: "未達教練先發場次門檻",
+}
+
+
+@dataclass(frozen=True)
+class Case:
+    """一個缺陣案例：缺陣日（同時是資料截止日，不含當日）、缺陣球員、球隊實際排出的九席。"""
+
+    case_id: str
+    team_id: str
+    absence_date: str
+    absent: tuple[str, ...]
+    actual: Mapping[str, str]  # 守位 → player_id，C 到 DH
+    kind: str = "real"
+    purpose: str = "backtest"
+    source: str = ""
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.kind not in KINDS:
+            raise ValueError(f"{self.case_id}：kind 只能是 {KINDS}，收到 {self.kind!r}")
+        if self.purpose not in PURPOSES:
+            raise ValueError(f"{self.case_id}：purpose 只能是 {PURPOSES}，收到 {self.purpose!r}")
+        if not self.absent:
+            raise ValueError(f"{self.case_id}：沒有缺陣球員")
+        missing = [p for p in POSITIONS if not self.actual.get(p)]
+        if missing or set(self.actual) - set(POSITIONS):
+            raise ValueError(f"{self.case_id}：實際調度要剛好填滿 C 到 DH，缺 {missing}")
+        players = list(self.actual.values())
+        dup = sorted({p for p in players if players.count(p) > 1})
+        if dup:
+            raise ValueError(f"{self.case_id}：實際調度同一人排了兩個守位 {dup}")
+        played = sorted(set(self.absent) & set(players))
+        if played:
+            raise ValueError(f"{self.case_id}：缺陣球員出現在實際調度 {played}")
+
+    @property
+    def dev_demo(self) -> bool:
+        """也用來校準權重：結果只能當開發性案例演示。"""
+        return self.purpose in ("calibration", "both")
+
+
+@dataclass(frozen=True)
+class PairCheck:
+    """實際調度的一個守位：模型認不認得這位球員、這個配對能不能排。"""
+
+    position: str
+    player_id: str
+    known: bool  # 在名單上且有進攻預估
+    reasons: tuple[str, ...]  # 模型判定不能排的原因（solver 的排除原因）；空的表示可以排
+
+    @property
+    def allowed(self) -> bool:
+        return self.known and not self.reasons
+
+
+@dataclass(frozen=True)
+class Side:
+    """一種求解方式（純打擊或加權）的建議和實際調度的比較。"""
+
+    kind: str  # "pure" 或 "weighted"
+    lineup: sv.Lineup
+    same: tuple[str, ...]  # 建議和實際排同一人的守位
+    batting_gap: float | None  # 建議 − 實際，每場進攻（只計進攻）；實際有未知球員時為 None
+    preference_gap: float | None  # 建議 − 實際，守備偏好分（加權才有；純打擊為 None）
+
+    @property
+    def matches(self) -> bool:
+        return len(self.same) == len(POSITIONS)
+
+
+@dataclass(frozen=True)
+class Comparison:
+    case: Case
+    report: scenario.Report
+    pairs: tuple[PairCheck, ...]
+    actual_batting: float | None
+    actual_preference: float | None
+    sides: tuple[Side, ...] = field(default=())  # 缺陣後無解時為空
+
+    @property
+    def feasible(self) -> bool:
+        return bool(self.sides)
+
+    @property
+    def all_known(self) -> bool:
+        return all(p.known for p in self.pairs)
+
+    @property
+    def violations(self) -> tuple[PairCheck, ...]:
+        return tuple(p for p in self.pairs if p.known and p.reasons)
+
+    def side(self, kind: str) -> Side:
+        return next(s for s in self.sides if s.kind == kind)
+
+
+def compare(report: scenario.Report, case: Case) -> Comparison:
+    """比較 `report`（缺陣後）的建議和案例的實際調度。`report` 的缺陣名單要和案例相同。"""
+    if case.kind != "real":
+        raise ValueError(f"{case.case_id} 是假設案例，不計入回測")
+    if set(report.scenario.absent) != set(case.absent):
+        raise ValueError(
+            f"{case.case_id}：情境的缺陣名單 {sorted(report.scenario.absent)} "
+            f"和案例 {sorted(case.absent)} 不同"
+        )
+    inputs = report.inputs
+    roster = set(inputs.roster)
+    excl = report.outage.feasibility.exclusions
+    pairs = []
+    for pos in POSITIONS:
+        pid = case.actual[pos]
+        known = pid in roster and pid in inputs.value_per_pa.index
+        rows = excl[(excl["position"] == pos) & (excl["player_id"] == pid)]
+        reasons = tuple(sorted(set(rows["reason"].astype(str)), key=sv.REASONS.index))
+        pairs.append(PairCheck(pos, pid, known, reasons if known else ()))
+
+    actual_batting = actual_preference = None
+    if all(p.known for p in pairs):
+        actual_batting = math.fsum(
+            inputs.a * float(inputs.value_per_pa[case.actual[pos]]) for pos in POSITIONS
+        )
+        weights = report.scenario.weights
+        actual_preference = math.fsum(
+            weights[pos] * _trust(inputs, case.actual[pos], pos) for pos in FIELD_POSITIONS
+        )
+
+    sides = []
+    if report.outage.feasible:
+        for kind, result in (("pure", report.outage.pure), ("weighted", report.outage.weighted)):
+            best = result.best
+            same = tuple(p for p in POSITIONS if best.assignment[p] == case.actual[p])
+            batting_gap = None if actual_batting is None else best.batting - actual_batting
+            pref_gap = None
+            if kind == "weighted" and actual_preference is not None:
+                pref_gap = best.defense_preference - actual_preference
+            sides.append(Side(kind, best, same, batting_gap, pref_gap))
+    return Comparison(case, report, tuple(pairs), actual_batting, actual_preference, tuple(sides))
+
+
+def _trust(inputs: scenario.Inputs, pid: str, pos: str) -> float:
+    if pid not in inputs.defense.index:
+        return 0.0
+    value = float(inputs.defense.at[pid, pos])
+    return 0.0 if math.isnan(value) else value  # 求解時缺資料以 0 代理（solver.build_scores）
+
+
+# --- 案例檔 ---
+
+
+def load_cases(path: Path) -> list[Case]:
+    """讀案例 CSV（`CASE_COLUMNS`；多位缺陣球員以 `;` 分隔）。格式是暫定，見 PR 說明。"""
+    table = pd.read_csv(path, dtype=str, keep_default_na=False)
+    lacking = [c for c in CASE_COLUMNS if c not in table.columns]
+    if lacking:
+        raise ValueError(f"{path.name} 缺少欄位 {lacking}")
+    table = table.apply(lambda c: c.str.strip())
+    dup = sorted(set(table.loc[table["case_id"].duplicated(), "case_id"]))
+    if dup:
+        raise ValueError(f"{path.name} 的 case_id 重複 {dup}")
+    cases = []
+    for row in table.to_dict("records"):
+        cases.append(
+            Case(
+                case_id=row["case_id"],
+                team_id=row["team_id"],
+                absence_date=row["absence_date"],
+                absent=tuple(p.strip() for p in row["absent"].split(";") if p.strip()),
+                actual={pos: row[pos] for pos in POSITIONS},
+                kind=row["kind"],
+                purpose=row["purpose"],
+                source=row["source"],
+                note=row["note"],
+            )
+        )
+    return cases
+
+
+def fake_case() -> Case:
+    """假資料示範：假游擊缺陣那天，球隊讓假二壘去守 SS，假內野替補補 2B。"""
+    from roster_ready import fake_data
+
+    actual = {
+        "C": "FK001",
+        "1B": "FK003",
+        "2B": "FK015",
+        "3B": "FK006",
+        "SS": "FK004",
+        "LF": "FK008",
+        "CF": "FK009",
+        "RF": "FK010",
+        "DH": "FK013",
+    }
+    return Case(
+        case_id="fake-ss",
+        team_id=fake_data.FAKE_TEAM_ID,
+        absence_date=fake_data.FAKE_CUTOFF_DATE,
+        absent=("FK005",),
+        actual=actual,
+        source="假資料",
+        note="示範用，不是真實案例",
+    )
+
+
+# --- 文字 ---
+
+
+def _name(pid: str, names: Mapping[str, str]) -> str:
+    return names.get(pid, f"{pid}（不在名單）")
+
+
+def comparison_text(cmp: Comparison, names: Mapping[str, str]) -> str:
+    """一個案例的回測比較（純文字）。"""
+    case, sc = cmp.case, cmp.report.scenario
+    title = f"案例 {case.case_id}（{case.team_id}，缺陣日 {case.absence_date}）"
+    if case.dev_demo:
+        title += f"：{DEV_DEMO}（這個案例也用來校準權重，不是獨立驗證）"
+    lines = [title]
+    lines.append(f"缺陣：{'、'.join(_name(p, names) for p in case.absent)}")
+    if case.source:
+        lines.append(f"實際調度來源：{case.source}")
+    lines.append(
+        "教練設定：" + "、".join(f"{p} {coach.LEVEL_LABELS[sc.levels[p]]}" for p in FIELD_POSITIONS)
+    )
+    lines.append("")
+
+    head = "守位  實際｜模型・純打擊｜模型・加權"
+    lines.append(head if cmp.feasible else "守位  實際")
+    for pair in cmp.pairs:
+        row = [_name(pair.player_id, names)]
+        if cmp.feasible:
+            row += [names[s.lineup.assignment[pair.position]] for s in cmp.sides]
+        mark = "" if len(set(row)) == 1 else " *"
+        lines.append(f"  {pair.position:<3} {'｜'.join(row)}{mark}")
+    lines.append("")
+
+    # 1. 一致性
+    if not cmp.feasible:
+        lines.append("模型：缺陣後九席排不滿，沒有建議可比；不估計進攻差值。")
+    else:
+        for side in cmp.sides:
+            label = "純打擊" if side.kind == "pure" else "加權"
+            n = len(side.same)
+            verdict = "完全一致" if side.matches else f"{n}／{len(POSITIONS)} 個守位一致"
+            lines.append(f"一致性（{label}）：{verdict}")
+
+    # 實際調度的配對檢查
+    unknown = [p for p in cmp.pairs if not p.known]
+    if unknown:
+        who = "、".join(f"{p.position} {p.player_id}" for p in unknown)
+        lines.append(f"實際上場者不在名單或沒有進攻預估：{who}；不補造預估，模型內差值留空。")
+    for p in cmp.violations:
+        why = "、".join(REASON_TEXT[r] for r in p.reasons)
+        lines.append(f"模型判定不能排：{p.position} {names[p.player_id]}（{why}）")
+
+    # 3. 模型內的預估進攻差值
+    if cmp.feasible and cmp.actual_batting is not None:
+        lines.append("")
+        lines.append("模型內的預估進攻差值（建議 − 實際，每場，只計進攻；固定 Marcel 點估計）：")
+        for side in cmp.sides:
+            label = "純打擊" if side.kind == "pure" else "加權"
+            text = f"- {label}：{side.batting_gap:+.3f}"
+            if side.preference_gap is not None:
+                text += f"；守備偏好分 {side.preference_gap:+.3f}（教練偏好，不是預估少失分）"
+            lines.append(text)
+
+    lines.append("")
+    lines.append("限制：")
+    lines.append("- 模型推薦但沒上場的球員沒有實際結果；不宣稱建議實際更好，也不宣稱因果。")
+    lines.append("- 實際上場者在評估期間的成績比較待定（D12 評估期間與分母），這裡沒有計算。")
+    lines.append("- 只用缺陣日前（不含當日）的資料；固定 Marcel 沒有可信區間。")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m roster_ready.backtest --fake`：假資料示範。
+
+    真實案例要用缺陣日的交接檔建 `Inputs`，等交接檔讀取（PR #36）合併後接上。
+    """
+    import argparse
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(description="缺陣案例回測：模型建議和實際調度的比較（#24）")
+    parser.add_argument("--fake", action="store_true", required=True, help="用假資料示範案例")
+    parser.add_argument(
+        "--setting", default="example_balanced", help="config/coach_settings/ 的 id"
+    )
+    args = parser.parse_args(argv)
+
+    settings = coach.load_all_settings(root / "config/coach_settings")
+    if args.setting not in settings:
+        print(f"錯誤：找不到教練設定 {args.setting!r}，可用：{sorted(settings)}", file=sys.stderr)
+        return 2
+    chosen = settings[args.setting]
+    scale = coach.load_level_scale(root / "config/coach_levels.toml")
+    inputs = scenario.fake_inputs(root)
+    case = fake_case()
+    sc = scenario.Scenario(dict(chosen.level), scale, dict(chosen.min_starts), absent=case.absent)
+    print(comparison_text(compare(scenario.run(inputs, sc), case), inputs.names))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
