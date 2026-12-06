@@ -1,6 +1,7 @@
 """推薦理由卡（#23）。"""
 
 import dataclasses
+import math
 from pathlib import Path
 
 import pytest
@@ -27,15 +28,44 @@ def settings():
     return coach.load_all_settings(ROOT / "config/coach_settings")
 
 
-def build(inputs, scale, settings, name="example_balanced", absent=("FK005",), min_starts=None):
+def build(
+    inputs,
+    scale,
+    settings,
+    name="example_balanced",
+    absent=("FK005",),
+    min_starts=None,
+    fixed=None,
+):
     s = settings[name]
     sc = scenario.Scenario(
         dict(s.level),
         scale,
         min_starts=dict(s.min_starts) if min_starts is None else min_starts,
         absent=absent,
+        fixed=fixed or {},
     )
     return reason_card.explain(scenario.run(inputs, sc))
+
+
+def best_without(feas, scores, position, player_id):
+    """窮舉：這個守位不排 `player_id` 時，所有可行九席配置的最高總分。"""
+    matrix, total = feas.matrix, scores.total
+    best = -math.inf
+
+    def walk(i, used, score):
+        nonlocal best
+        if i == len(POSITIONS):
+            best = max(best, score)
+            return
+        pos = POSITIONS[i]
+        for pid in matrix.columns[matrix.loc[pos].to_numpy()]:
+            if pid in used or (pos == position and pid == player_id):
+                continue
+            walk(i + 1, used | {pid}, score + total.at[pos, pid])
+
+    walk(0, frozenset(), 0.0)
+    return best
 
 
 def test_cards_follow_weighted_outage_recommendation(inputs, scale, settings):
@@ -82,7 +112,8 @@ def test_alternative_none_when_no_one_else_can_play(inputs, scale, settings):
     ss = expl.card("SS")
     assert ss.alternative is None
     assert ss.gate_excluded == ("FK004",)
-    assert "只有假工具人能排" in reason_card.reason_text(ss, inputs.names)
+    text = reason_card.reason_text(ss, inputs.names)
+    assert "改派別人九席就排不滿" in text and "只有" not in text
     rows = dict(reason_card.settings_rows(expl, None, {}))
     assert rows["教練設定"] == "自行調整"
     assert rows["先發場次門檻"] == "SS ≥ 10 場"
@@ -119,16 +150,29 @@ def test_warnings_low_sample(inputs, scale, settings):
     assert expl.card("DH").warnings == ()
 
 
-def test_warning_assumed_position_and_missing_defense(inputs, scale, settings):
-    # 假新人沒有守備紀錄；假設他能守 SS，再讓其他能守 SS 的人都缺陣，SS 只能派他。
+def test_warning_assumed_position_zero_starts(inputs, scale, settings):
+    # 假新人沒有 SS 紀錄；假設他能守 SS，再讓其他能守 SS 的人都缺陣，SS 只能派他。
     custom = dataclasses.replace(inputs, assumed_positions={"FK014": ("SS",)})
     expl = build(custom, scale, settings, absent=("FK004", "FK005", "FK007"))
     assert expl.feasible
     ss = expl.card("SS")
-    assert ss.pick.player_id == "FK014"
-    assert ss.pick.trust_missing and ss.pick.trust == 0
+    assert ss.pick.player_id == "FK014" and ss.starts == 0
     joined = "；".join(ss.warnings)
-    assert "人工假設" in joined and "以 0" in joined
+    assert "人工假設" in joined and "累計先發 0 場" in joined
+
+
+def test_zero_starts_with_trust_is_not_missing(inputs, scale, settings):
+    # Codex #2：先發 0 場但有守備信任分數，照實顯示分數，不說「以 0 代理」。
+    defense = inputs.defense.copy()
+    defense.at["FK014", "SS"] = 1.0
+    custom = dataclasses.replace(inputs, defense=defense, assumed_positions={"FK014": ("SS",)})
+    expl = build(custom, scale, settings, absent=("FK004", "FK005", "FK007"))
+    ss = expl.card("SS")
+    assert ss.pick.player_id == "FK014" and ss.starts == 0
+    assert not ss.pick.trust_missing and ss.pick.trust == 1.0
+    assert ss.pick.preference == pytest.approx(ss.pick.weight * 1.0)
+    assert not any("以 0" in w for w in ss.warnings)
+    assert any("低樣本" in w for w in ss.warnings)
 
 
 def test_infeasible_has_no_cards(inputs, scale, settings):
@@ -146,6 +190,91 @@ def test_headline_reports_batting_cost_only(inputs, scale, settings):
     assert reason_card.headline(build(inputs, scale, settings, absent=()), inputs.names).startswith(
         "沒有選缺陣球員"
     )
+
+
+def test_headline_wording_follows_sign(inputs, scale, settings):
+    # Codex #5：缺陣後進攻反而變多時寫「多打」，不寫負的「少打」。
+    expl = build(inputs, scale, settings, "example_defense", absent=("FK015",))
+    loss = expl.report.cost()["batting_loss"]
+    assert loss < 0
+    text = reason_card.headline(expl, inputs.names)
+    assert f"多打 **{-loss:.3f}**" in text and "少打" not in text
+
+
+def test_alternative_matches_exhaustive_search(inputs, scale, settings):
+    # Codex #6：次佳配置的總分等於窮舉「這個守位不排推薦人選」的最高分。
+    for name, absent in [("example_balanced", ("FK005",)), ("example_defense", ("FK006", "FK013"))]:
+        expl = build(inputs, scale, settings, name, absent=absent)
+        sc = expl.report.scenario
+        scores = sv.build_scores(
+            inputs.roster, inputs.value_per_pa, inputs.a, weights=sc.weights, defense=inputs.defense
+        )
+        feas = expl.report.outage.feasibility
+        for card in expl.cards:
+            expected = best_without(feas, scores, card.position, card.pick.player_id)
+            assert card.alternative.lineup.score == pytest.approx(expected, abs=1e-9)
+
+
+def test_fixed_starter_is_not_called_the_only_option(inputs, scale, settings):
+    # Codex #4：SS 固定給假工具人時，不說「只有他能排」，設定清單列出固定先發。
+    expl = build(inputs, scale, settings, fixed={"SS": "FK007"})
+    ss = expl.card("SS")
+    assert ss.fixed and ss.alternative is None
+    text = reason_card.reason_text(ss, inputs.names)
+    assert "固定由假工具人先發" in text and "只有" not in text
+    rows = dict(reason_card.settings_rows(expl, None, {}))
+    assert rows["固定先發"] == "SS 假工具人"
+    # 缺陣的人原本固定的守位不套用，清單照實標示。
+    rows = dict(
+        reason_card.settings_rows(build(inputs, scale, settings, fixed={"SS": "FK005"}), None, {})
+    )
+    assert rows["固定先發"] == "SS 假游擊（缺陣，未套用）"
+
+
+def test_dh_reason_lists_chain_preference_gap(inputs, scale, settings):
+    # Codex #1：DH 的次佳配置牽動 2B，偏好分差距也要寫出來。
+    expl = build(inputs, scale, settings, absent=("FK006", "FK013"))
+    dh = expl.card("DH")
+    alt = dh.alternative
+    assert alt.preference_gap < -sv.TOLERANCE < sv.TOLERANCE < alt.batting_gap
+    text = reason_card.reason_text(dh, inputs.names)
+    assert f"守備偏好分少 {-alt.preference_gap:.3f}" in text
+    assert f"進攻多 {alt.batting_gap:.3f}" in text
+
+
+def test_reason_text_total_tie(inputs, scale, settings):
+    # Codex #3：兩項差距互相抵消時寫同分，不說「所以推他」。
+    ss = build(inputs, scale, settings).card("SS")
+    tie = dataclasses.replace(ss.alternative, batting_gap=-0.02, preference_gap=0.02)
+    text = reason_card.reason_text(dataclasses.replace(ss, alternative=tie), inputs.names)
+    assert "兩套同分" in text and "所以推他" not in text
+    zero = dataclasses.replace(ss.alternative, batting_gap=0.0, preference_gap=0.0)
+    text = reason_card.reason_text(dataclasses.replace(ss, alternative=zero), inputs.names)
+    assert "都相同" in text and "所以推他" not in text
+
+
+def test_flip_text_reports_ties(inputs, scale, settings):
+    # Codex #3：整段同分、單點同分、目前權重剛好在翻轉點，都要照實寫。
+    ss = build(inputs, scale, settings).card("SS")
+    f = ss.flips
+    alt_lineup = ss.alternative.lineup  # SS 是假二壘
+    segs = list(f.segments)
+    current = next(i for i, s in enumerate(segs) if s.lineup.assignment["SS"] == "FK007")
+    segs[current] = dataclasses.replace(segs[current], ties=(alt_lineup,))
+    tied = dataclasses.replace(
+        f, segments=tuple(segs), point_ties=(coach.PointTie(0.09, alt_lineup),)
+    )
+    text = reason_card.flip_text(dataclasses.replace(ss, flips=tied), inputs.names)
+    assert "目前這段假二壘和他整段同分" in text
+    assert "權重剛好 0.0900 時假二壘也同分" in text
+    on_flip = dataclasses.replace(ss, pick=dataclasses.replace(ss.pick, weight=f.flips[0]))
+    assert "剛好在翻轉點" in reason_card.flip_text(on_flip, inputs.names)
+    # 不變的守位有整段同分時也要列。
+    c = build(inputs, scale, settings).card("C")
+    seg = dataclasses.replace(c.flips.segments[0], ties=(alt_lineup,))
+    one = dataclasses.replace(c.flips, segments=(seg,))
+    text = reason_card.flip_text(dataclasses.replace(c, flips=one), inputs.names)
+    assert "都推假捕手甲" in text
 
 
 def test_matching_setting(inputs, scale, settings):

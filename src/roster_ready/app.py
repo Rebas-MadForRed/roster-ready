@@ -752,7 +752,11 @@ def why_card(card: reason_card.Card, names: dict[str, str]) -> None:
 def _trust(side: reason_card.Side) -> str:
     if side.trust is None:
         return "—"
-    return "無紀錄（以 0 代理）" if side.trust_missing else _num(side.trust, 1)
+    return "缺資料（以 0 代理）" if side.trust_missing else _num(side.trust, 1)
+
+
+def _no_alternative(card: reason_card.Card) -> str:
+    return "固定先發" if card.fixed else "無人可替"
 
 
 def other_positions(cards: tuple[reason_card.Card, ...], names: dict[str, str]) -> pd.DataFrame:
@@ -764,7 +768,7 @@ def other_positions(cards: tuple[reason_card.Card, ...], names: dict[str, str]) 
             "次佳": [
                 f"{names[c.alternative.side.player_id]}（{_num(c.alternative.side.batting)}）"
                 if c.alternative
-                else "無人可替"
+                else _no_alternative(c)
                 for c in cards
             ],
             "改設定會不會換人": [reason_card.level_text(c, names) for c in cards],
@@ -786,7 +790,7 @@ def full_numbers(expl: reason_card.Explanation, names: dict[str, str]) -> pd.Dat
                 "權重": "—" if c.pick.weight is None else f"{c.pick.weight:g}",
                 "偏好分": "—" if c.pick.is_dh else _num(c.pick.preference),
                 "累計先發": "—" if c.starts is None else c.starts,
-                "次佳": names[alt.side.player_id] if alt else "無人可替",
+                "次佳": names[alt.side.player_id] if alt else _no_alternative(c),
                 "整套進攻差": _num(alt.batting_gap) if alt else "—",
                 "整套偏好分差": _num(alt.preference_gap) if alt else "—",
                 "翻轉提示": reason_card.flip_text(c, names),

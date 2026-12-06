@@ -43,7 +43,7 @@ class Side:
     position: str
     batting: float
     trust: float | None
-    trust_missing: bool  # 沒有守備紀錄，求解時以 0 代理
+    trust_missing: bool  # 守備信任分數缺資料（NaN），求解時以 0 代理
     weight: float | None
     preference: float  # weight × trust；DH 為 0
 
@@ -90,6 +90,7 @@ class Card:
     gate_excluded: tuple[str, ...]  # 有資格、可上場，只因先發場次門檻被排除
     starts: int | None  # 這個守位的累計先發；DH 為 None
     warnings: tuple[str, ...]
+    fixed: bool = False  # 這個守位在名單設定裡固定由推薦人選先發
 
     @property
     def changed(self) -> bool:
@@ -151,6 +152,7 @@ def explain(report: scenario.Report) -> Explanation:
                 gate_excluded=_gate_excluded(report.outage.feasibility, pos),
                 starts=None if dh else _starts(report, pid, pos),
                 warnings=_warnings(report, pid, pos),
+                fixed=sc.fixed.get(pos) == pid,
             )
         )
     return Explanation(report, tuple(cards))
@@ -167,7 +169,9 @@ def _side(report: scenario.Report, player_id: str, position: str) -> Side:
         return Side(player_id, position, batting, None, False, None, 0.0)
     weight = report.scenario.weights[position]
     raw = float(inputs.defense.at[player_id, position]) if player_id in inputs.defense.index else 0
-    missing = math.isnan(raw) or _starts(report, player_id, position) == 0
+    # 只有分數本身缺資料才算缺資料；先發 0 場但有分數（例如人工假設的守位）照實顯示分數，
+    # 另以低樣本提示。PR #33 合併後可改用 `Inputs.defense_missing` 的明確清單。
+    missing = math.isnan(raw)
     trust = 0.0 if math.isnan(raw) else raw  # 求解時缺資料以 0 代理（solver.build_scores）
     return Side(player_id, position, batting, trust, missing, weight, weight * trust)
 
@@ -239,7 +243,7 @@ def _warnings(report: scenario.Report, player_id: str, position: str) -> tuple[s
     starts = _starts(report, player_id, position)
     side = _side(report, player_id, position)
     if side.trust_missing:
-        out.append("沒有這個守位的守備紀錄，守備信任以 0（同守位平均）代理")
+        out.append("這個守位的守備信任分數缺資料，求解時以 0（同守位平均）代理")
     elif starts is not None and starts < LOW_SAMPLE_STARTS:
         out.append(f"低樣本：這個守位累計先發 {starts} 場（少於 {LOW_SAMPLE_STARTS} 場）")
     return tuple(out)
@@ -278,7 +282,7 @@ def headline(expl: Explanation, names: Mapping[str, str]) -> str:
         return "沒有選缺陣球員，以下說明健康基準的推薦。"
     cost = expl.report.cost(weighted=True)
     tail = (
-        f"每場少打 **{cost['batting_loss']:.3f}** 分（只計進攻）；守備偏好分 "
+        f"{_batting_change(cost['batting_loss'])}（只計進攻）；守備偏好分 "
         f"{signed(cost['preference_outage'] - cost['preference_healthy'])} 另列。"
     )
     changed = expl.changed
@@ -290,6 +294,13 @@ def headline(expl: Explanation, names: Mapping[str, str]) -> str:
     lead = f"{who}缺陣後，九個守位有 {len(changed)} 個換人（{where}）"
     lead += "：" + "、".join(parts) + "。" if parts else "。"
     return lead + tail
+
+
+def _batting_change(loss: float) -> str:
+    """健康基準 − 缺陣後的進攻差距（正數是少打）。"""
+    if abs(loss) <= sv.TOLERANCE:
+        return "每場進攻和健康時相同"
+    return f"每場{'少' if loss > 0 else '多'}打 **{abs(loss):.3f}** 分"
 
 
 def move_text(m: scenario.Move, names: Mapping[str, str]) -> str:
@@ -304,30 +315,43 @@ def move_text(m: scenario.Move, names: Mapping[str, str]) -> str:
 
 
 def reason_text(card: Card, names: Mapping[str, str]) -> str:
-    """一句話理由：推薦人選相較次佳配置，整套陣容的進攻與偏好分差距。"""
-    pos, who = card.position, names[card.pick.player_id]
+    """一句話理由：推薦人選相較次佳配置，整套陣容的進攻與偏好分差距（兩項都列，不相加）。"""
+    pos, pid = card.position, card.pick.player_id
+    who = names[pid]
     alt = card.alternative
     if alt is None:
-        return f"{pos} 只有{who}能排；換掉他九席就排不滿。"
+        if card.fixed:
+            return f"{pos} 固定由{who}先發（名單設定），沒有比較次佳人選。"
+        return f"目前限制下，{pos} 改派別人九席就排不滿，沒有次佳人選可比。"
     other = names[alt.side.player_id]
     db, dp = alt.batting_gap, alt.preference_gap
     chain = f"（連帶 {'、'.join(move_text(m, names) for m in alt.moves)}）" if alt.moves else ""
     head = f"和次佳的{other}{chain}比，整套陣容每場"
-    if card.pick.is_dh or abs(dp) <= sv.TOLERANCE:
-        if abs(db) <= sv.TOLERANCE:
-            return head + "進攻與守備偏好分都相同，依名單順序排他。"
-        return head + f"{_more_less(db, '進攻')}，所以推他。"
-    level = coach.LEVEL_LABELS[card.level]
+    zero_b, zero_p = abs(db) <= sv.TOLERANCE, abs(dp) <= sv.TOLERANCE
+    gaps = (
+        _more_less(db, "進攻")
+        if zero_p
+        else f"{_more_less(db, '進攻')}、{_more_less(dp, '守備偏好分')}"
+    )
+    if zero_b and zero_p:
+        return head + "進攻與守備偏好分都相同；兩套同分，依固定順序（球員編號）排他。"
+    if abs(db + dp) <= sv.TOLERANCE:
+        return head + f"{gaps}，加權後兩套同分（差距在 τ 內）；依固定順序（球員編號）排他。"
     if db >= -sv.TOLERANCE and dp >= -sv.TOLERANCE:
-        return head + f"{_more_less(db, '進攻')}、{_more_less(dp, '守備偏好分')}，兩項都不輸。"
+        return head + gaps + ("，所以推他。" if zero_b or zero_p else "，兩項都不輸。")
     if db < 0:
-        return (
-            head + f"{_more_less(db, '進攻')}，但{_more_less(dp, '守備偏好分')}；"
-            f"{pos} 設成「{level}」，所以推他。"
+        why = (
+            "連帶移防守位的守備偏好分差距比較大"
+            if card.pick.is_dh
+            else f"{pos} 設成「{coach.LEVEL_LABELS[card.level]}」"
         )
+        return (
+            head + f"{_more_less(db, '進攻')}，但{_more_less(dp, '守備偏好分')}；{why}，所以推他。"
+        )
+    where = "" if card.pick.is_dh else f"在「{coach.LEVEL_LABELS[card.level]}」下"
     return (
         head + f"{_more_less(db, '進攻')}，{_more_less(dp, '守備偏好分')}；"
-        f"在「{level}」下進攻的差距比較大，所以推他。"
+        f"{where}進攻的差距比較大，所以推他。"
     )
 
 
@@ -344,23 +368,58 @@ def level_text(card: Card, names: Mapping[str, str]) -> str:
 
 
 def flip_text(card: Card, names: Mapping[str, str]) -> str:
-    """翻轉提示：權重落在哪些區間時改推別人。"""
+    """翻轉提示：權重落在哪些區間時改推別人；整段同分、單點同分照實列出。"""
     pos = card.position
     if card.pick.is_dh:
         return "DH 不看守備，沒有翻轉區間。"
     f = card.flips
     if f is None:
         return "換算表的重守備權重為 0，沒有可掃描的範圍。"
-    if f.unchanged:
-        return f"{pos} 權重在 {f.low:g} 到 {f.high:g} 之間都推{names[card.pick.player_id]}。"
-    parts = []
-    for seg in f.segments:
-        who = seg.lineup.assignment[pos]
-        if who == card.pick.player_id:
-            continue
-        parts.append(f"權重 {seg.start:.4f}–{seg.end:.4f} 改推{names[who]}")
+    if f.infeasibility is not None:
+        return "無解，權重不影響可行性。"
+    me = card.pick.player_id
     current = card.pick.weight
-    return f"目前權重 {current:g} 推{names[card.pick.player_id]}；" + "、".join(parts) + "。"
+
+    def tied_names(seg: coach.Segment) -> str:
+        return _unique_names(
+            (t.assignment[pos] for t in seg.ties), names, exclude=seg.lineup.assignment[pos]
+        )
+
+    def tied(seg: coach.Segment) -> str:
+        others = tied_names(seg)
+        return f"（{others}整段同分）" if others else ""
+
+    parts = []
+    if f.unchanged:
+        seg = f.segments[0]
+        parts.append(f"{pos} 權重在 {f.low:g} 到 {f.high:g} 之間都推{names[me]}{tied(seg)}")
+    else:
+        parts.append(f"目前權重 {current:g} 推{names[me]}")
+        for seg in f.segments:
+            who = seg.lineup.assignment[pos]
+            if who == me:
+                in_seg = seg.start - sv.TOLERANCE <= current <= seg.end + sv.TOLERANCE
+                if in_seg and tied_names(seg):
+                    parts.append(f"目前這段{tied_names(seg)}和他整段同分")
+                continue
+            parts.append(f"權重 {seg.start:.4f}–{seg.end:.4f} 改推{names[who]}{tied(seg)}")
+        on_flip = [w for w in f.flips if abs(w - current) <= sv.TOLERANCE]
+        if on_flip:
+            parts.append(f"目前權重剛好在翻轉點 {on_flip[0]:.4f}，兩邊同分")
+    for p in f.point_ties:
+        who = p.lineup.assignment[pos]
+        if who != me:
+            parts.append(f"權重剛好 {p.w:.4f} 時{names[who]}也同分")
+    head, *rest = parts
+    return head + ("；" + "、".join(rest) if rest else "") + "。"
+
+
+def _unique_names(pids, names: Mapping[str, str], exclude: str) -> str:
+    seen: list[str] = []
+    for pid in pids:
+        if pid != exclude and pid not in seen:
+            seen.append(pid)
+    return "、".join(names[p] for p in seen)
 
 
 def settings_rows(
@@ -372,6 +431,17 @@ def settings_rows(
     rows = [("缺陣", "、".join(names[p] for p in sc.absent) or "（未選）")]
     if sc.unavailable:
         rows.append(("當天不可用", "、".join(names[p] for p in sc.unavailable)))
+    if sc.fixed:
+        off = set(sc.absent) | set(sc.unavailable)
+        rows.append(
+            (
+                "固定先發",
+                "、".join(
+                    f"{p} {names[pid]}" + ("（缺陣，未套用）" if pid in off else "")
+                    for p, pid in sc.fixed.items()
+                ),
+            )
+        )
     label = setting_names.get(setting_id, setting_id) if setting_id else "自行調整"
     rows.append(("教練設定", label))
     rows.append(
