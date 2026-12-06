@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -206,7 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rule = eligibility.load_rule(args.eligibility)
     try:
         if args.fake:
-            inputs = scenario.fake_inputs(ROOT)
+            inputs = dataclasses.replace(scenario.fake_inputs(ROOT), rule=rule)
             unavailable, fixed, notes = (), {}, ("假資料，不是真實球隊。",)
             missing: frozenset[tuple[str, str]] = frozenset()
         else:

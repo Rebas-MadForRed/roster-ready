@@ -66,6 +66,7 @@ def set_roster(source: handoff.Source, **columns: dict[str, str]):
 
 
 def test_fake_handoff_round_trip_matches_fake_inputs(src, rule):
+    assert src.cutoff_date == src.as_of_date  # 截止日不含當日，可以等於名單日期
     loaded = handoff.load(src, A, rule)
     inputs, fake = loaded.inputs, scenario.fake_inputs(ROOT)
     roster = list(fake_data.fake_roster()["player_id"])
@@ -112,7 +113,30 @@ def test_roster_status_and_fixed_position(src, rule):
         (lambda s: edit_json(s.defense_meta, model_version="other"), "model_version"),
         (lambda s: edit_json(s.defense_meta, cutoff_date="2026-06-01"), "cutoff_date"),
         (lambda s: edit_json(s.defense_meta, tier="conversion"), "tier"),
-        (lambda s: edit_json(s.defense_meta, fielding_source="x/2026-06-01.parquet"), "fielding"),
+        (
+            lambda s: edit_json(s.defense_meta, fielding_source="x/2026-07-01.parquet"),
+            "{path, sha256}",
+        ),
+        (
+            lambda s: edit_json(
+                s.defense_meta,
+                fielding_source={**handoff.fielding_source(s), "path": "other/2026-07-01.parquet"},
+            ),
+            "fielding_source.path",
+        ),
+        (
+            lambda s: edit_json(
+                s.defense_meta, fielding_source={**handoff.fielding_source(s), "sha256": "0" * 64}
+            ),
+            "sha256",
+        ),
+        (lambda s: edit_json(s.projections_meta, target_season=2027), "target_season"),
+        (
+            lambda s: pd.read_parquet(s.projections)
+            .assign(target_season=2027)
+            .to_parquet(s.projections, index=False),
+            "target_season 應全為",
+        ),
         (
             lambda s: pd.read_parquet(s.projections)
             .query("player_id != 'FK005'")
@@ -146,6 +170,39 @@ def test_handoff_rejects_inconsistent_files(src, rule, breaks, message):
     breaks(src)
     with pytest.raises(handoff.HandoffError, match=message):
         handoff.load(src, A, rule)
+
+
+def add_player(source: handoff.Source, pid: str, value_per_pa: float):
+    """在 players 與 projections 加一位不在名單上的球員（例如他隊球員）。"""
+    players = pd.read_parquet(source.players)
+    extra = pd.DataFrame({"player_id": [pid], "player_name": ["他隊球員"]})
+    pd.concat([players, extra], ignore_index=True).to_parquet(source.players, index=False)
+    proj = pd.read_parquet(source.projections)
+    row = proj.iloc[[0]].assign(player_id=pid, value_per_pa=value_per_pa)
+    pd.concat([proj, row], ignore_index=True).to_parquet(source.projections, index=False)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_handoff_checks_whole_projection_table(src, rule, bad):
+    # 交接檢查 4：整份 value_per_pa 都不能有空值或無限值，不只名單球員。
+    add_player(src, "OT001", bad)
+    with pytest.raises(handoff.HandoffError, match=r"空值或無限值 \['OT001'\]"):
+        handoff.load(src, A, rule)
+
+
+def test_fielding_from_other_teams_counts_and_sha_is_rechecked(src, rule):
+    # 守位經驗跨隊累計：假救火游擊在他隊守過 10 場 SS，就有 SS 紀錄資格。
+    fielding = pd.read_parquet(src.fielding)
+    other = fielding.iloc[[0]].assign(
+        player_id="FK012", team_id="OTHER", season=2026, position="SS", games=10, starts=8
+    )
+    pd.concat([fielding, other], ignore_index=True).to_parquet(src.fielding, index=False)
+    with pytest.raises(handoff.HandoffError, match="sha256"):  # fielding 換了，meta 要跟著更新
+        handoff.load(src, A, rule)
+    edit_json(src.defense_meta, fielding_source=handoff.fielding_source(src))
+    inputs = handoff.load(src, A, rule).inputs
+    _, elig = scenario.eligibility_matrix(inputs)
+    assert elig.at["FK012", "SS"]
 
 
 def test_handoff_lists_every_problem(src, rule):
@@ -204,6 +261,31 @@ def test_cli_infeasible_reports_shortage_without_cost(capsys):
     out = capsys.readouterr().out
     assert "缺陣後：九席排不滿" in out and "C：沒有任何可行人選" in out
     assert "少打" not in out and "移防鏈" not in out
+
+
+def test_cli_fixed_starter_absent(src, capsys):
+    # 固定先發的人缺陣：缺陣後不套用固定，照常改排。
+    set_roster(src, fixed_position={"FK005": "SS"})
+    assert outage.main(cli_args(src, "FK005")) == 0
+    out = capsys.readouterr().out
+    assert "固定先發：SS 假游擊（缺陣，未套用）" in out
+    assert "假工具人 進入先發，守 SS" in out
+
+
+def test_cli_healthy_infeasible(src, capsys):
+    set_roster(src, status={"FK001": "unavailable", "FK002": "unavailable"})
+    assert outage.main(cli_args(src, "FK005")) == 0
+    out = capsys.readouterr().out
+    assert "健康基準：九席排不滿" in out and "C：沒有任何可行人選" in out
+    assert "少打" not in out and "單點依賴" not in out
+
+
+def test_cli_fake_uses_given_eligibility_rule(tmp_path, capsys):
+    text = (ROOT / "config/eligibility.toml").read_text(encoding="utf-8")
+    strict = tmp_path / "eligibility.toml"
+    strict.write_text(text.replace("= 5\n", "= 999999\n"), encoding="utf-8")
+    assert outage.main(["--fake", "--absent", "FK005", "--eligibility", str(strict)]) == 0
+    assert "九席排不滿" in capsys.readouterr().out
 
 
 def test_cli_errors(src, capsys):

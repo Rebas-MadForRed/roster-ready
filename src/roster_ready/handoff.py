@@ -15,7 +15,8 @@
 
 - ID 都要在 players 裡；守位合法；名單狀態只有 available／unavailable。
 - 進攻只收固定 Marcel（`n_draws = 1`、`draw = 0`）；名單球員都要有一列，未知球員不補造預測。
-- 進攻、fielding、守備的截止日相同，且不晚於名單日期；守備 meta 的進攻版本與 fielding 來源對得上。
+- 進攻、fielding、守備的截止日相同，且不晚於名單日期；進攻的 `target_season` 是名單日期的球季。
+- 守備 meta 的進攻版本相同；`fielding_source` 的路徑與 sha256 對得上這次讀的 fielding 檔。
 - 守備分數只取第一層 `trust`；沒有紀錄的球員 × 守位以 0 代理，另回傳 `defense_missing` 標示缺資料。
 
 `a`（每個棒次每場的平均打席數）由訓練期資料計算，交接表沒有這一欄，由呼叫端提供。
@@ -24,6 +25,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -279,16 +281,51 @@ def _meta(path: Path) -> dict:
         raise HandoffError(f"{path.name} 不是合法的 JSON：{e}") from e
 
 
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fielding_source(source: Source) -> dict[str, str]:
+    """守備 meta 的 `fielding_source`：相對 repo 根目錄的路徑與 sha256（約定 3.7）。"""
+    return {
+        "path": source.fielding.relative_to(source.root).as_posix(),
+        "sha256": sha256(source.fielding),
+    }
+
+
+def _check_fielding_source(source: Source, value, where: str, problems: list[str]) -> None:
+    """約定 3.7：`fielding_source` 記錄 fielding 檔的路徑與 sha256，兩者都要對得上這次讀的檔。
+
+    約定沒有規定欄位形狀；這裡採 `{"path": ..., "sha256": ...}`（路徑相對 repo 根目錄）。
+    """
+    if not (isinstance(value, dict) and {"path", "sha256"} <= set(value)):
+        problems.append(f"{where} 的 fielding_source 應為 {{path, sha256}}，收到 {value!r}")
+        return
+    if (source.root / str(value["path"])).resolve() != source.fielding.resolve():
+        problems.append(
+            f"{where} 的 fielding_source.path 應指向 "
+            f"{source.fielding.relative_to(source.root).as_posix()}，收到 {value['path']!r}"
+        )
+    elif str(value["sha256"]).lower() != sha256(source.fielding):
+        problems.append(f"{where} 的 fielding_source.sha256 和 {source.fielding.name} 的內容不符")
+
+
 def _projections(
     source: Source, known: set[str], roster: list[str], problems: list[str]
 ) -> pd.Series:
     meta = _meta(source.projections_meta)
     where = source.projections_meta.name
+    season = int(source.as_of_date[:4])
     expect = {
         "model_version": source.model_version,
         "method": FIXED_MARCEL,
         "n_draws": 1,
         "train_cutoff_date": source.cutoff_date,
+        "target_season": season,
     }
     for key, want in expect.items():
         if meta.get(key) != want:
@@ -303,6 +340,14 @@ def _projections(
         problems.append(f"{where} 的 model_version 應為 {source.model_version}，收到 {bad}")
     if not (proj["draw"] == 0).all():
         problems.append(f"{where}：固定 Marcel 只能有 draw = 0")
+    seasons = sorted(set(proj["target_season"].tolist()))
+    if seasons != [season]:
+        problems.append(f"{where} 的 target_season 應全為名單日期的球季 {season}，收到 {seasons}")
+    # 整份表都要是有限數值（交接檢查 4），不只名單球員。
+    finite = proj["value_per_pa"].map(_finite)
+    if not finite.all():
+        bad_ids = sorted(proj.loc[~finite, "player_id"])
+        problems.append(f"{where} 的 value_per_pa 有空值或無限值 {bad_ids}")
     _unknown(proj["player_id"], known, where, problems)
     dup = sorted(set(proj.loc[proj["player_id"].duplicated(), "player_id"]))
     if dup:
@@ -311,16 +356,19 @@ def _projections(
     if lacking:
         problems.append(f"{where} 缺少名單球員 {lacking}；未知球員不補造預測")
     proj = proj.drop_duplicates("player_id").set_index("player_id")
-    values = {}
-    for pid in roster:
-        if pid not in proj.index:
-            continue
-        v = proj.at[pid, "value_per_pa"]
-        if v is None or not math.isfinite(float(v)):
-            problems.append(f"{where}：{pid} 的 value_per_pa 不是有限數值（{v!r}）")
-            continue
-        values[pid] = float(v)
+    values = {
+        pid: float(proj.at[pid, "value_per_pa"])
+        for pid in roster
+        if pid in proj.index and _finite(proj.at[pid, "value_per_pa"])
+    }
     return pd.Series(values, name="value_per_pa", dtype=float)
+
+
+def _finite(v) -> bool:
+    try:
+        return v is not None and math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
 
 
 def _defense(
@@ -337,11 +385,7 @@ def _defense(
     for key, want in expect.items():
         if meta.get(key) != want:
             problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {meta.get(key)!r}")
-    fielding_source = str(meta.get("fielding_source") or "")
-    if Path(fielding_source).name != source.fielding.name:
-        problems.append(
-            f"{where} 的 fielding_source 應指向 {source.fielding.name}，收到 {fielding_source!r}"
-        )
+    _check_fielding_source(source, meta.get("fielding_source"), where, problems)
 
     scores = pd.read_parquet(source.defense)
     _require(scores, DEFENSE_COLUMNS, source.defense.name)
@@ -361,7 +405,7 @@ def _defense(
     if not dup.empty:
         pairs = sorted(set(zip(dup["player_id"], dup["position"], strict=True)))
         problems.append(f"{where} 有重複的球員 × 守位 {pairs}")
-    finite = scores["score"].map(lambda v: v is not None and math.isfinite(float(v)))
+    finite = scores["score"].map(_finite)
     if not finite.all():
         bad_rows = scores.loc[~finite]
         pairs = sorted(zip(bad_rows["player_id"], bad_rows["position"], strict=True))
@@ -450,7 +494,7 @@ def write_fake(root: Path) -> Source:
             "tier": TRUST,
             "cutoff_date": src.cutoff_date,
             "model_version": FAKE_MODEL_VERSION,
-            "fielding_source": f"data/processed/fielding/{src.fielding.name}",
+            "fielding_source": fielding_source(src),
             "method": "fake",
             "standardization": None,
             "git_commit": None,
