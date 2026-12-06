@@ -269,12 +269,35 @@ def test_flip_text_reports_ties(inputs, scale, settings):
     assert "權重剛好 0.0900 時假二壘也同分" in text
     on_flip = dataclasses.replace(ss, pick=dataclasses.replace(ss.pick, weight=f.flips[0]))
     assert "剛好在翻轉點" in reason_card.flip_text(on_flip, inputs.names)
-    # 不變的守位有整段同分時也要列。
+    # 不變的守位有整段同分時也要列（同分配置的 C 是另一位捕手）。
     c = build(inputs, scale, settings).card("C")
-    seg = dataclasses.replace(c.flips.segments[0], ties=(alt_lineup,))
+    other_c = dataclasses.replace(
+        c.flips.segments[0].lineup,
+        assignment={**c.flips.segments[0].lineup.assignment, "C": "FK002"},
+    )
+    seg = dataclasses.replace(c.flips.segments[0], ties=(other_c,))
     one = dataclasses.replace(c.flips, segments=(seg,))
     text = reason_card.flip_text(dataclasses.replace(c, flips=one), inputs.names)
-    assert "都推假捕手甲" in text
+    assert "都推假捕手甲（假捕手乙整段同分）" in text
+
+
+def test_flip_text_point_tie_at_current_weight(inputs, scale, settings):
+    # Codex 二審：兩位捕手進攻相同、守備信任不同；重打擊（C 權重 0）時兩人同分，依球員編號排甲，
+    # 但整個掃描範圍的區段是乙，甲只在權重 0 這一點同分。不能寫成「之間都推假捕手甲」。
+    vpa = inputs.value_per_pa.copy()
+    vpa["FK002"] = vpa["FK001"]
+    defense = inputs.defense.copy()
+    defense.at["FK001", "C"], defense.at["FK002", "C"] = 0.0, 1.0
+    custom = dataclasses.replace(inputs, value_per_pa=vpa, defense=defense)
+    c = build(custom, scale, settings, "example_offense").card("C")
+    assert c.pick.player_id == "FK001" and c.pick.weight == 0
+    assert [s.lineup.assignment["C"] for s in c.flips.segments] == ["FK002"]
+    assert [(p.w, p.lineup.assignment["C"]) for p in c.flips.point_ties] == [(0.0, "FK001")]
+    text = reason_card.flip_text(c, inputs.names)
+    assert "都推假捕手甲" not in text
+    assert "同分點，假捕手甲和假捕手乙同分" in text
+    assert "推假捕手乙" in text
+    assert "兩套同分" in reason_card.reason_text(c, inputs.names)
 
 
 def test_matching_setting(inputs, scale, settings):

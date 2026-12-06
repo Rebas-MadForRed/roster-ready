@@ -389,21 +389,38 @@ def flip_text(card: Card, names: Mapping[str, str]) -> str:
         others = tied_names(seg)
         return f"（{others}整段同分）" if others else ""
 
+    def contains(seg: coach.Segment) -> bool:
+        return seg.start - sv.TOLERANCE <= current <= seg.end + sv.TOLERANCE
+
+    def holds(seg: coach.Segment) -> bool:
+        """這段推的是目前人選，或目前人選和這段整段同分。"""
+        return seg.lineup.assignment[pos] == me or any(t.assignment[pos] == me for t in seg.ties)
+
+    here = [seg for seg in f.segments if contains(seg)]
+    on_flip = [w for w in f.flips if abs(w - current) <= sv.TOLERANCE]
+    # 目前人選只在這個權重點上同分（例如權重 0 時進攻相同、守備不同）：區段照求解器的配置寫，
+    # 另外說明為什麼這一點排他。
+    point_only = not on_flip and not any(holds(seg) for seg in here)
+
     parts = []
-    if f.unchanged:
+    if f.unchanged and f.segments[0].lineup.assignment[pos] == me:
         seg = f.segments[0]
         parts.append(f"{pos} 權重在 {f.low:g} 到 {f.high:g} 之間都推{names[me]}{tied(seg)}")
     else:
         parts.append(f"目前權重 {current:g} 推{names[me]}")
+        if point_only:
+            rivals = _unique_names((seg.lineup.assignment[pos] for seg in here), names, exclude=me)
+            parts.append(
+                f"這個權重剛好是同分點，{names[me]}和{rivals}同分，依固定順序（球員編號）排他"
+            )
         for seg in f.segments:
             who = seg.lineup.assignment[pos]
             if who == me:
-                in_seg = seg.start - sv.TOLERANCE <= current <= seg.end + sv.TOLERANCE
-                if in_seg and tied_names(seg):
+                if contains(seg) and tied_names(seg):
                     parts.append(f"目前這段{tied_names(seg)}和他整段同分")
                 continue
-            parts.append(f"權重 {seg.start:.4f}–{seg.end:.4f} 改推{names[who]}{tied(seg)}")
-        on_flip = [w for w in f.flips if abs(w - current) <= sv.TOLERANCE]
+            verb = "推" if contains(seg) else "改推"
+            parts.append(f"權重 {seg.start:.4f}–{seg.end:.4f} {verb}{names[who]}{tied(seg)}")
         if on_flip:
             parts.append(f"目前權重剛好在翻轉點 {on_flip[0]:.4f}，兩邊同分")
     for p in f.point_ties:
@@ -411,7 +428,7 @@ def flip_text(card: Card, names: Mapping[str, str]) -> str:
         if who != me:
             parts.append(f"權重剛好 {p.w:.4f} 時{names[who]}也同分")
     head, *rest = parts
-    return head + ("；" + "、".join(rest) if rest else "") + "。"
+    return "；".join([head, *rest]) + "。"
 
 
 def _unique_names(pids, names: Mapping[str, str], exclude: str) -> str:
