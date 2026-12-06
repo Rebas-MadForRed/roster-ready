@@ -151,12 +151,17 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         raise HandoffError("找不到交接檔：\n- " + "\n- ".join(missing_files))
 
     problems: list[str] = []
-    players = pd.read_parquet(source.players)
-    known = _players(players, problems)
-    roster = _roster(source, known, problems)
-    fielding = _fielding(source, known, problems)
-    value_per_pa = _projections(source, known, list(roster["player_id"]), problems)
-    defense, defense_missing = _defense(source, known, list(roster["player_id"]), problems)
+    try:
+        players = _read_parquet(source.players)
+        known = _players(players, problems)
+        roster = _roster(source, known, problems)
+        fielding = _fielding(source, known, problems)
+        value_per_pa = _projections(source, known, list(roster["player_id"]), problems)
+        defense, defense_missing = _defense(source, known, list(roster["player_id"]), problems)
+    except (TypeError, AttributeError, KeyError) as e:
+        # 上面各項檢查沒預料到的型別（例如欄位裡放了 list）：仍回報成交接錯誤，不丟 traceback。
+        found = "\n- ".join(["", *problems]) if problems else ""
+        raise HandoffError(f"交接檔的資料型別不對（{type(e).__name__}: {e}）{found}") from e
     if problems:
         raise HandoffError("交接檔不符合約定：\n- " + "\n- ".join(problems))
 
@@ -213,9 +218,29 @@ def _require(frame: pd.DataFrame, columns: tuple[str, ...], what: str) -> None:
 
 
 def _unknown(ids, known: set[str], what: str, problems: list[str]) -> None:
-    bad = sorted(set(ids) - known)
+    bad = _sorted({repr(v) for v in ids if not (isinstance(v, str) and v in known)})
     if bad:
         problems.append(f"{what} 有不在 players 裡的 player_id {bad}")
+
+
+def _sorted(values) -> list:
+    """錯誤訊息用的排序：缺值與混合型別也能排（依 repr），不會丟 TypeError。"""
+    return sorted(values, key=repr)
+
+
+def _strings(frame: pd.DataFrame, columns, where: str, problems: list[str]) -> None:
+    """這些欄位每一列都要是非空字串（ID、版本、日期等）。"""
+    for col in columns:
+        rows = _blank(frame[col].tolist())
+        if rows:
+            problems.append(f"{where} 的 {col} 必須是非空字串，第 {rows[:10]} 列不是")
+
+
+def _read_parquet(path: Path) -> pd.DataFrame:
+    try:
+        return pd.read_parquet(path)
+    except Exception as e:  # pyarrow 的錯誤型別不固定（OSError、ArrowInvalid…）
+        raise HandoffError(f"讀不了 {path.name}：{e}") from e
 
 
 def _outside(values, allowed) -> list[str]:
@@ -230,12 +255,9 @@ def _blank(values) -> list[int]:
 
 def _players(players: pd.DataFrame, problems: list[str]) -> set[str]:
     _require(players, ("player_id", "player_name"), "players")
-    for col in ("player_id", "player_name"):
-        rows = _blank(players[col].tolist())
-        if rows:
-            problems.append(f"players 的 {col} 必須是非空字串，第 {rows[:10]} 列不是")
-    ids = players["player_id"].astype(str)
-    dup = sorted(set(ids[ids.duplicated()]))
+    _strings(players, ("player_id", "player_name"), "players", problems)
+    ids = players["player_id"]
+    dup = _sorted(set(ids[ids.duplicated()]))
     if dup:
         problems.append(f"players 的 player_id 重複 {dup}")
     return set(ids)
@@ -249,37 +271,35 @@ def _roster(source: Source, known: set[str], problems: list[str]) -> pd.DataFram
     if roster.empty:
         problems.append(f"{where} 沒有球員")
     for col, want in (("team_id", source.team_id), ("as_of_date", source.as_of_date)):
-        bad = sorted(set(roster[col]) - {want})
+        bad = _sorted(set(roster[col]) - {want})
         if bad:
             problems.append(f"{where} 的 {col} 應為 {want}，收到 {bad}")
-    dup = sorted(set(roster.loc[roster["player_id"].duplicated(), "player_id"]))
+    dup = _sorted(set(roster.loc[roster["player_id"].duplicated(), "player_id"]))
     if dup:
         problems.append(f"{where} 有重複球員 {dup}")
     _unknown(roster["player_id"], known, where, problems)
-    bad_status = sorted(set(roster["status"]) - set(ROSTER_STATUSES))
+    bad_status = _sorted(set(roster["status"]) - set(ROSTER_STATUSES))
     if bad_status:
         problems.append(f"{where} 的 status 只能是 {ROSTER_STATUSES}，收到 {bad_status}")
     fixed = roster[roster["fixed_position"] != ""]
-    bad_pos = sorted(set(fixed["fixed_position"]) - set(POSITIONS))
+    bad_pos = _sorted(set(fixed["fixed_position"]) - set(POSITIONS))
     if bad_pos:
         problems.append(f"{where} 的 fixed_position 不是合法守位 {bad_pos}")
     taken = fixed.loc[fixed["fixed_position"].duplicated(keep=False)]
     for pos, group in taken.groupby("fixed_position"):
-        problems.append(f"{where}：{pos} 同時固定給 {sorted(group['player_id'])}")
-    off_fixed = sorted(fixed.loc[fixed["status"] == "unavailable", "player_id"])
+        problems.append(f"{where}：{pos} 同時固定給 {_sorted(group['player_id'])}")
+    off_fixed = _sorted(fixed.loc[fixed["status"] == "unavailable", "player_id"])
     if off_fixed:
         problems.append(f"{where}：不可用的球員不能固定先發 {off_fixed}")
     return roster
 
 
 def _fielding(source: Source, known: set[str], problems: list[str]) -> pd.DataFrame:
-    fielding = pd.read_parquet(source.fielding)
+    fielding = _read_parquet(source.fielding)
     _require(fielding, eligibility.FIELDING_COLUMNS, f"fielding {source.fielding.name}")
-    fielding = fielding.assign(
-        player_id=fielding["player_id"].astype(str),
-        cutoff_date=fielding["cutoff_date"].astype(str),
-    )
-    bad = sorted(set(fielding["cutoff_date"]) - {source.cutoff_date})
+    _strings(fielding, ("player_id", "team_id"), "fielding", problems)
+    fielding = fielding.assign(cutoff_date=fielding["cutoff_date"].astype(str))
+    bad = _sorted(set(fielding["cutoff_date"]) - {source.cutoff_date})
     if bad:
         problems.append(f"fielding 的 cutoff_date 應為 {source.cutoff_date}，收到 {bad}")
     _unknown(fielding["player_id"], known, "fielding", problems)
@@ -355,11 +375,11 @@ def _projections(
         if got != want or type(got) is not type(want):
             problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {got!r}")
 
-    proj = pd.read_parquet(source.projections)
+    proj = _read_parquet(source.projections)
     _require(proj, PROJECTION_COLUMNS, source.projections.name)
-    proj = proj.assign(player_id=proj["player_id"].astype(str))
     where = source.projections.name
-    bad = sorted(set(proj["model_version"].astype(str)) - {source.model_version})
+    _strings(proj, ("player_id",), where, problems)
+    bad = _sorted(set(proj["model_version"].astype(str)) - {source.model_version})
     if bad:
         problems.append(f"{where} 的 model_version 應為 {source.model_version}，收到 {bad}")
     if not all(_integer(v) and v == 0 for v in proj["draw"].tolist()):
@@ -373,13 +393,13 @@ def _projections(
     # 整份表都要是有限數值（交接檢查 4），不只名單球員。
     finite = proj["value_per_pa"].map(_finite)
     if not finite.all():
-        bad_ids = sorted(proj.loc[~finite, "player_id"])
+        bad_ids = _sorted(proj.loc[~finite, "player_id"])
         problems.append(f"{where} 的 value_per_pa 有空值或無限值 {bad_ids}")
     _unknown(proj["player_id"], known, where, problems)
-    dup = sorted(set(proj.loc[proj["player_id"].duplicated(), "player_id"]))
+    dup = _sorted(set(proj.loc[proj["player_id"].duplicated(), "player_id"]))
     if dup:
         problems.append(f"{where} 有重複球員 {dup}")
-    lacking = sorted(set(roster) - set(proj["player_id"]))
+    lacking = _sorted(set(roster) - set(proj["player_id"]))
     if lacking:
         problems.append(f"{where} 缺少名單球員 {lacking}；未知球員不補造預測")
     proj = proj.drop_duplicates("player_id").set_index("player_id")
@@ -419,14 +439,18 @@ def _defense(
             problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {meta.get(key)!r}")
     _check_fielding_source(source, meta.get("fielding_source"), where, problems)
 
-    scores = pd.read_parquet(source.defense)
+    scores = _read_parquet(source.defense)
     _require(scores, DEFENSE_COLUMNS, source.defense.name)
-    scores = scores.assign(player_id=scores["player_id"].astype(str))
     where = source.defense.name
-    bad = sorted(set(scores["defense_version"].astype(str)) - {source.defense_version})
+    _strings(scores, ("player_id",), where, problems)
+    if not all(_integer(v) and v >= 0 for v in scores["sample_pa"].tolist()):
+        problems.append(f"{where} 的 sample_pa 必須是非負整數")
+    if not all(isinstance(v, bool | np.bool_) for v in scores["shrunk"].tolist()):
+        problems.append(f"{where} 的 shrunk 必須是布林值")
+    bad = _sorted(set(scores["defense_version"].astype(str)) - {source.defense_version})
     if bad:
         problems.append(f"{where} 的 defense_version 應為 {source.defense_version}，收到 {bad}")
-    bad_tier = sorted(set(scores["tier"].astype(str)) - {TRUST})
+    bad_tier = _sorted(set(scores["tier"].astype(str)) - {TRUST})
     if bad_tier:
         problems.append(f"{where} 只能是第一層 {TRUST!r}，收到 {bad_tier}")
     _unknown(scores["player_id"], known, where, problems)

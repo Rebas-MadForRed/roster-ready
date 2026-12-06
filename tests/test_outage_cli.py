@@ -258,6 +258,54 @@ def test_handoff_bad_values_are_reported_not_raised(src, rule, table, column, va
         handoff.load(src, A, rule)
 
 
+@pytest.mark.parametrize(
+    ("table", "column", "values", "message"),
+    [
+        ("fielding", "player_id", [None, "BAD"], "fielding 的 player_id 必須是非空字串"),
+        ("fielding", "team_id", [None], "team_id 必須是非空字串"),
+        ("projections", "player_id", [None], "player_id 必須是非空字串"),
+        ("defense", "player_id", [None], "player_id 必須是非空字串"),
+        ("fielding", "player_id", [["FK001"]], "fielding 的 player_id 必須是非空字串"),
+    ],
+)
+def test_handoff_ids_and_types_never_crash(src, rule, table, column, values, message):
+    # Codex 四審：ID 缺值、混合型別、list 都回報交接錯誤，CLI 不會丟 traceback。
+    path = getattr(src, table)
+    frame = pd.read_parquet(path)
+    frame[column] = frame[column].astype(object)
+    for i, v in enumerate(values):
+        frame.at[i, column] = v
+    if table == "fielding" and isinstance(values[0], list):
+        frame[column] = [v if isinstance(v, list) else [v] for v in frame[column]]
+    frame.to_parquet(path, index=False)
+    if table == "fielding":
+        edit_json(src.defense_meta, fielding_source=handoff.fielding_source(src))
+    with pytest.raises(handoff.HandoffError, match=message):
+        handoff.load(src, A, rule)
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "message"),
+    [
+        ("sample_pa", "oops", "sample_pa 必須是非負整數"),
+        ("sample_pa", -1, "sample_pa 必須是非負整數"),
+        ("shrunk", "oops", "shrunk 必須是布林值"),
+    ],
+)
+def test_handoff_defense_side_columns(src, rule, column, value, message):
+    edit_parquet(src.defense, **{column: value})
+    with pytest.raises(handoff.HandoffError, match=message):
+        handoff.load(src, A, rule)
+
+
+def test_handoff_unreadable_parquet(src, rule, capsys):
+    src.projections.write_bytes(b"not a parquet file")
+    with pytest.raises(handoff.HandoffError, match="讀不了 marcel-2026-fake.parquet"):
+        handoff.load(src, A, rule)
+    assert outage.main(cli_args(src, "FK005")) == 2
+    assert "讀不了" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("column", ["games", "starts", "season"])
 def test_handoff_fielding_counts_must_be_integers(src, rule, column):
     edit_parquet(src.fielding, **{column: True})
@@ -380,3 +428,13 @@ def test_resolve_players():
     assert outage.resolve_players(["P1", "王", "P2"], names) == ("P1", "P2")
     with pytest.raises(ValueError, match="同名多人"):
         outage.resolve_players(["陳"], names)
+
+
+def test_handoff_unexpected_type_error_becomes_handoff_error(src, rule, monkeypatch):
+    # 安全網：各項檢查沒預料到的型別錯誤也回報成交接錯誤（CLI 只捕捉 ValueError）。
+    def boom(*_):
+        raise TypeError("unhashable type: 'list'")
+
+    monkeypatch.setattr(handoff, "_defense", boom)
+    with pytest.raises(handoff.HandoffError, match="資料型別不對.*unhashable"):
+        handoff.load(src, A, rule)
