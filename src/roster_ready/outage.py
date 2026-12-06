@@ -183,6 +183,14 @@ def report_text(
     return "\n".join(lines)
 
 
+def _config(loader, path: Path, what: str):
+    """讀設定檔；檔案不存在、是目錄、格式或欄位不對時回報檔名，不丟 traceback。"""
+    try:
+        return loader(path)
+    except Exception as e:
+        raise ValueError(f"讀不了{what} {path}：{type(e).__name__}: {e}") from e
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="缺陣壓力測試（#11）：健康基準、缺陣後陣容、移防鏈、進攻差距、單點依賴"
@@ -204,8 +212,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--eligibility", type=Path, default=ROOT / "config/eligibility.toml")
     args = parser.parse_args(argv)
 
-    rule = eligibility.load_rule(args.eligibility)
     try:
+        rule = _config(eligibility.load_rule, args.eligibility, "資格規則")
         if args.fake:
             inputs = dataclasses.replace(scenario.fake_inputs(ROOT), rule=rule)
             unavailable, fixed, notes = (), {}, ("假資料，不是真實球隊。",)
@@ -230,8 +238,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         clash = sorted(set(absent) & set(unavailable))
         if clash:
             raise ValueError(f"{clash} 已在名單標為不可用，健康基準也不會排他，不能當缺陣測試")
-        scale = coach.load_level_scale(args.levels)
-        settings = coach.load_all_settings(args.settings_dir)
+        scale = _config(coach.load_level_scale, args.levels, "等級換算表")
+        settings = _config(coach.load_all_settings, args.settings_dir, "教練設定")
         if args.setting not in settings:
             raise ValueError(f"找不到教練設定 {args.setting!r}，可用：{sorted(settings)}")
         chosen = settings[args.setting]

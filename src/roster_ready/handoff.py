@@ -170,7 +170,12 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
     roster_players = pd.DataFrame(
         {"player_id": ids, "player_name": [str(table.at[p, "player_name"]) for p in ids]}
     )
-    overrides = eligibility.load_overrides(source.overrides) if source.overrides.exists() else None
+    overrides = None
+    if source.overrides.exists():
+        try:
+            overrides = eligibility.load_overrides(source.overrides)
+        except Exception as e:  # 目錄、權限、編碼、欄位或內容不合規定
+            raise HandoffError(f"讀不了 {source.overrides.name}：{e}") from e
     inputs = scenario.Inputs(
         players=roster_players,
         fielding=fielding,
@@ -388,6 +393,16 @@ def _projections(
         # 型別也要相同：JSON 的 2026.0、true 不能當成 2026、1。
         if got != want or type(got) is not type(want):
             problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {got!r}")
+    # 時間洩漏：訓練球季必須是整數，且不晚於訓練截止日所在的球季。
+    train = meta.get("train_seasons")
+    cutoff_year = int(source.cutoff_date[:4])
+    if not (isinstance(train, list) and train and all(_integer(v) for v in train)):
+        problems.append(f"{where} 的 train_seasons 應為非空的整數球季清單，收到 {train!r}")
+    elif max(train) > cutoff_year:
+        late = _sorted(v for v in train if v > cutoff_year)
+        problems.append(
+            f"{where} 的 train_seasons 有訓練截止日 {source.cutoff_date} 之後的球季 {late}"
+        )
 
     proj = _read_parquet(source.projections)
     _require(proj, PROJECTION_COLUMNS, source.projections.name)

@@ -459,3 +459,43 @@ def test_handoff_unreadable_csv_or_json(src, rule, which, capsys):
         handoff.load(src, A, rule)
     assert outage.main(cli_args(src, "FK005")) == 2
     assert "讀不了" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([2027], r"之後的球季 \[2027\]"),
+        ([2025, 2026, 2027], r"之後的球季 \[2027\]"),
+        ([], "非空的整數球季清單"),
+        (["2025"], "非空的整數球季清單"),
+        (None, "非空的整數球季清單"),
+    ],
+)
+def test_handoff_train_seasons(src, rule, value, message):
+    # Codex 六審：訓練球季不能晚於訓練截止日（時間洩漏）。
+    edit_json(src.projections_meta, train_seasons=value)
+    with pytest.raises(handoff.HandoffError, match=message):
+        handoff.load(src, A, rule)
+
+
+def test_handoff_bad_overrides_file(src, rule):
+    src.overrides.parent.mkdir(parents=True, exist_ok=True)
+    src.overrides.mkdir()
+    with pytest.raises(handoff.HandoffError, match="讀不了 eligibility_overrides.csv"):
+        handoff.load(src, A, rule)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--eligibility", str(ROOT / "config/coach_levels.toml")],  # 格式不對
+        ["--eligibility", str(ROOT / "config")],  # 目錄
+        ["--levels", str(ROOT / "config")],
+    ],
+)
+def test_cli_bad_config_files_exit_2(extra, capsys):
+    assert outage.main(["--fake", "--absent", "FK005", *extra]) == 2
+    assert "讀不了" in capsys.readouterr().err
+    # 設定資料夾不存在：沒有任何設定，報「找不到教練設定」。
+    assert outage.main(["--fake", "--absent", "FK005", "--settings-dir", str(ROOT / "nope")]) == 2
+    assert "找不到教練設定" in capsys.readouterr().err
