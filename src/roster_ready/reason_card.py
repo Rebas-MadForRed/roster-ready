@@ -169,9 +169,9 @@ def _side(report: scenario.Report, player_id: str, position: str) -> Side:
         return Side(player_id, position, batting, None, False, None, 0.0)
     weight = report.scenario.weights[position]
     raw = float(inputs.defense.at[player_id, position]) if player_id in inputs.defense.index else 0
-    # 只有分數本身缺資料才算缺資料；先發 0 場但有分數（例如人工假設的守位）照實顯示分數，
-    # 另以低樣本提示。PR #33 合併後可改用 `Inputs.defense_missing` 的明確清單。
-    missing = math.isnan(raw)
+    # 只有分數本身缺資料才算缺資料：交接檔標示以 0 代理的配對（`Inputs.defense_missing`），
+    # 或分數是 NaN。先發 0 場但有分數（例如人工假設的守位）照實顯示分數，另以低樣本提示。
+    missing = math.isnan(raw) or (player_id, position) in inputs.defense_missing
     trust = 0.0 if math.isnan(raw) else raw  # 求解時缺資料以 0 代理（solver.build_scores）
     return Side(player_id, position, batting, trust, missing, weight, weight * trust)
 

@@ -152,20 +152,28 @@ def test_warnings_low_sample(inputs, scale, settings):
 
 def test_warning_assumed_position_zero_starts(inputs, scale, settings):
     # 假新人沒有 SS 紀錄；假設他能守 SS，再讓其他能守 SS 的人都缺陣，SS 只能派他。
+    # 他的 SS 守備分數在交接檔是以 0 代理（列在 `defense_missing`），所以提醒缺資料；
+    # 有分數但先發 0 場的情形見下一個測試。
     custom = dataclasses.replace(inputs, assumed_positions={"FK014": ("SS",)})
     expl = build(custom, scale, settings, absent=("FK004", "FK005", "FK007"))
     assert expl.feasible
     ss = expl.card("SS")
     assert ss.pick.player_id == "FK014" and ss.starts == 0
+    assert ss.pick.trust_missing
     joined = "；".join(ss.warnings)
-    assert "人工假設" in joined and "累計先發 0 場" in joined
+    assert "人工假設" in joined and "以 0" in joined
 
 
 def test_zero_starts_with_trust_is_not_missing(inputs, scale, settings):
     # Codex #2：先發 0 場但有守備信任分數，照實顯示分數，不說「以 0 代理」。
     defense = inputs.defense.copy()
     defense.at["FK014", "SS"] = 1.0
-    custom = dataclasses.replace(inputs, defense=defense, assumed_positions={"FK014": ("SS",)})
+    custom = dataclasses.replace(
+        inputs,
+        defense=defense,
+        defense_missing=inputs.defense_missing - {("FK014", "SS")},
+        assumed_positions={"FK014": ("SS",)},
+    )
     expl = build(custom, scale, settings, absent=("FK004", "FK005", "FK007"))
     ss = expl.card("SS")
     assert ss.pick.player_id == "FK014" and ss.starts == 0
@@ -173,6 +181,20 @@ def test_zero_starts_with_trust_is_not_missing(inputs, scale, settings):
     assert ss.pick.preference == pytest.approx(ss.pick.weight * 1.0)
     assert not any("以 0" in w for w in ss.warnings)
     assert any("低樣本" in w for w in ss.warnings)
+
+
+def test_proxy_zero_flagged_by_defense_missing(inputs, scale, settings):
+    # 交接檔以 0 代理、並列在 `defense_missing` 的配對，要和球員資訊視窗一樣標成缺資料，
+    # 不能把 0 當成模型算出的分數。假資料裡這些配對出現在次佳人選（例如 1B 的 FK015）。
+    expl = build(inputs, scale, settings, absent=("FK005",))
+    sides = [c.pick for c in expl.cards] + [c.alternative.side for c in expl.cards if c.alternative]
+    sides = [s for s in sides if not s.is_dh]
+    flagged = [s for s in sides if (s.player_id, s.position) in inputs.defense_missing]
+    assert flagged  # 確保這個情境真的測到以 0 代理的配對
+    for side in sides:
+        assert side.trust_missing == (side in flagged)
+    for side in flagged:
+        assert side.trust == 0.0 and side.preference == 0.0
 
 
 def test_infeasible_has_no_cards(inputs, scale, settings):
