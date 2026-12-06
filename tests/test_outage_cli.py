@@ -438,3 +438,24 @@ def test_handoff_unexpected_type_error_becomes_handoff_error(src, rule, monkeypa
     monkeypatch.setattr(handoff, "_defense", boom)
     with pytest.raises(handoff.HandoffError, match="資料型別不對.*unhashable"):
         handoff.load(src, A, rule)
+
+
+def test_handoff_rejects_fielding_after_cutoff(src, rule):
+    # Codex 五審：截止日 2026-07-01，fielding 不能有 2027 球季的紀錄（時間洩漏）。
+    fielding = pd.read_parquet(src.fielding)
+    late = fielding.iloc[[0]].assign(season=2027)
+    pd.concat([fielding, late], ignore_index=True).to_parquet(src.fielding, index=False)
+    edit_json(src.defense_meta, fielding_source=handoff.fielding_source(src))
+    with pytest.raises(handoff.HandoffError, match=r"之後的球季 \[2027\]"):
+        handoff.load(src, A, rule)
+
+
+@pytest.mark.parametrize("which", ["roster", "projections_meta", "defense_meta"])
+def test_handoff_unreadable_csv_or_json(src, rule, which, capsys):
+    path = getattr(src, which)
+    path.unlink()
+    path.mkdir()  # 路徑存在但是目錄
+    with pytest.raises(handoff.HandoffError, match=f"讀不了 {path.name}"):
+        handoff.load(src, A, rule)
+    assert outage.main(cli_args(src, "FK005")) == 2
+    assert "讀不了" in capsys.readouterr().err

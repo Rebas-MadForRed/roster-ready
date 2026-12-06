@@ -264,7 +264,10 @@ def _players(players: pd.DataFrame, problems: list[str]) -> set[str]:
 
 
 def _roster(source: Source, known: set[str], problems: list[str]) -> pd.DataFrame:
-    roster = pd.read_csv(source.roster, dtype=str, keep_default_na=False)
+    try:
+        roster = pd.read_csv(source.roster, dtype=str, keep_default_na=False)
+    except Exception as e:  # 目錄、權限、編碼、空檔、格式錯誤
+        raise HandoffError(f"讀不了 {source.roster.name}：{e}") from e
     _require(roster, ROSTER_COLUMNS, f"名單 {source.roster.name}")
     roster = roster.apply(lambda c: c.str.strip())
     where = f"名單 {source.roster.name}"
@@ -303,6 +306,13 @@ def _fielding(source: Source, known: set[str], problems: list[str]) -> pd.DataFr
     if bad:
         problems.append(f"fielding 的 cutoff_date 應為 {source.cutoff_date}，收到 {bad}")
     _unknown(fielding["player_id"], known, "fielding", problems)
+    # 時間洩漏：截止日之後的球季不該出現在 fielding（截止日不含當日）。
+    cutoff_year = int(source.cutoff_date[:4])
+    late = _sorted({v for v in fielding["season"].tolist() if _integer(v) and v > cutoff_year})
+    if late:
+        problems.append(
+            f"fielding 有截止日 {source.cutoff_date} 之後的球季 {late}，會用到截止日之後的比賽"
+        )
     for col in ("season", *eligibility.COUNT_COLUMNS):
         bad_vals = sorted({repr(v) for v in fielding[col].tolist() if not _integer(v)})
         if bad_vals:
@@ -315,7 +325,11 @@ def _fielding(source: Source, known: set[str], problems: list[str]) -> pd.DataFr
 
 def _meta(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise HandoffError(f"讀不了 {path.name}：{e}") from e
+    try:
+        data = json.loads(text)
     except json.JSONDecodeError as e:
         raise HandoffError(f"{path.name} 不是合法的 JSON：{e}") from e
     if not isinstance(data, dict):
