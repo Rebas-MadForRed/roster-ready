@@ -1,0 +1,225 @@
+"""交接檔讀取（handoff）與命令列缺陣壓力測試（outage，#11）。"""
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from roster_ready import coach, eligibility, fake_data, handoff, outage, scenario
+from roster_ready.eligibility import FIELD_POSITIONS
+
+ROOT = Path(__file__).resolve().parents[1]
+A = fake_data.FAKE_PA_PER_GAME
+
+
+@pytest.fixture(scope="module")
+def rule():
+    return eligibility.load_rule(ROOT / "config/eligibility.toml")
+
+
+@pytest.fixture
+def src(tmp_path):
+    return handoff.write_fake(tmp_path)
+
+
+def cli_args(source: handoff.Source, *absent: str, extra=()):
+    return [
+        "--root",
+        str(source.root),
+        "--team",
+        source.team_id,
+        "--as-of",
+        source.as_of_date,
+        "--cutoff",
+        source.cutoff_date,
+        "--model-version",
+        source.model_version,
+        "--defense-version",
+        source.defense_version,
+        "--a",
+        str(A),
+        "--absent",
+        *absent,
+        *extra,
+    ]
+
+
+def edit_json(path: Path, **changes):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(changes)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def set_roster(source: handoff.Source, **columns: dict[str, str]):
+    """改名單檔：`columns` 是 欄位 → {player_id: 新值}，沒列到的球員不變。"""
+    roster = pd.read_csv(source.roster, dtype=str, keep_default_na=False)
+    for column, values in columns.items():
+        roster[column] = [
+            values.get(pid, old)
+            for pid, old in zip(roster["player_id"], roster[column], strict=True)
+        ]
+    roster.to_csv(source.roster, index=False)
+
+
+# --- handoff ---
+
+
+def test_fake_handoff_round_trip_matches_fake_inputs(src, rule):
+    loaded = handoff.load(src, A, rule)
+    inputs, fake = loaded.inputs, scenario.fake_inputs(ROOT)
+    roster = list(fake_data.fake_roster()["player_id"])
+    assert inputs.roster == roster
+    assert inputs.names == {p: fake.names[p] for p in roster}
+    pd.testing.assert_series_equal(
+        inputs.value_per_pa.sort_index(), fake.value_per_pa[roster].sort_index(), check_names=False
+    )
+    pd.testing.assert_frame_equal(inputs.defense, fake.defense.loc[roster], check_names=False)
+    # 沒寫進 defense_scores 的配對以 0 代理並標為缺資料，有寫的（包括 0.0）不算缺。
+    assert ("FK007", "2B") not in loaded.defense_missing  # 有紀錄的 0.0
+    assert ("FK014", "SS") in loaded.defense_missing
+    assert len(loaded.defense_missing) == len(roster) * len(FIELD_POSITIONS) - len(
+        fake_data._DEFENSE
+    )
+    assert loaded.unavailable == () and loaded.fixed == {}
+
+    # 求解結果和直接用假資料一樣。
+    s = coach.load_all_settings(ROOT / "config/coach_settings")["example_defense"]
+    scale = coach.load_level_scale(ROOT / "config/coach_levels.toml")
+    sc = scenario.Scenario(dict(s.level), scale, dict(s.min_starts), absent=("FK005",))
+    got, want = scenario.run(inputs, sc), scenario.run(fake, sc)
+    for plan in ("healthy", "outage"):
+        for kind in ("pure", "weighted"):
+            g = getattr(getattr(got, plan), kind).best
+            w = getattr(getattr(want, plan), kind).best
+            assert g.assignment == w.assignment
+            assert g.score == pytest.approx(w.score)
+
+
+def test_roster_status_and_fixed_position(src, rule):
+    set_roster(src, status={"FK013": "unavailable"}, fixed_position={"FK007": "2B"})
+    loaded = handoff.load(src, A, rule)
+    assert loaded.unavailable == ("FK013",)
+    assert loaded.fixed == {"2B": "FK007"}
+
+
+@pytest.mark.parametrize(
+    ("breaks", "message"),
+    [
+        (lambda s: edit_json(s.projections_meta, n_draws=100), "n_draws"),
+        (lambda s: edit_json(s.projections_meta, method="bayes"), "method"),
+        (lambda s: edit_json(s.projections_meta, train_cutoff_date="2026-08-01"), "train_cutoff"),
+        (lambda s: edit_json(s.defense_meta, model_version="other"), "model_version"),
+        (lambda s: edit_json(s.defense_meta, cutoff_date="2026-06-01"), "cutoff_date"),
+        (lambda s: edit_json(s.defense_meta, tier="conversion"), "tier"),
+        (lambda s: edit_json(s.defense_meta, fielding_source="x/2026-06-01.parquet"), "fielding"),
+        (
+            lambda s: pd.read_parquet(s.projections)
+            .query("player_id != 'FK005'")
+            .to_parquet(s.projections, index=False),
+            "未知球員不補造預測",
+        ),
+        (
+            lambda s: pd.read_parquet(s.fielding)
+            .assign(cutoff_date="2026-06-30")
+            .to_parquet(s.fielding, index=False),
+            "fielding 的 cutoff_date",
+        ),
+        (
+            lambda s: pd.read_parquet(s.defense)
+            .assign(tier="conversion")
+            .to_parquet(s.defense, index=False),
+            "第一層",
+        ),
+        (lambda s: set_roster(s, status={"FK005": "injured"}), "status"),
+        (lambda s: set_roster(s, fixed_position={"FK004": "SS", "FK007": "SS"}), "SS 同時固定給"),
+        (
+            lambda s: set_roster(
+                s, status={"FK005": "unavailable"}, fixed_position={"FK005": "SS"}
+            ),
+            "不可用的球員不能固定先發",
+        ),
+        (lambda s: set_roster(s, player_id={"FK015": "ZZ9"}), "不在 players 裡"),
+    ],
+)
+def test_handoff_rejects_inconsistent_files(src, rule, breaks, message):
+    breaks(src)
+    with pytest.raises(handoff.HandoffError, match=message):
+        handoff.load(src, A, rule)
+
+
+def test_handoff_lists_every_problem(src, rule):
+    edit_json(src.projections_meta, n_draws=100)
+    edit_json(src.defense_meta, tier="conversion")
+    with pytest.raises(handoff.HandoffError) as e:
+        handoff.load(src, A, rule)
+    assert "n_draws" in str(e.value) and "tier" in str(e.value)
+
+
+def test_handoff_dates_files_and_a(src, rule):
+    late = handoff.Source(**{**src.__dict__, "cutoff_date": "2026-07-02"})
+    with pytest.raises(handoff.HandoffError, match="晚於名單日期"):
+        handoff.load(late, A, rule)
+    with pytest.raises(handoff.HandoffError, match="YYYY-MM-DD"):
+        handoff.load(handoff.Source(**{**src.__dict__, "as_of_date": "7/1"}), A, rule)
+    src.defense.unlink()
+    with pytest.raises(handoff.HandoffError, match="找不到交接檔"):
+        handoff.load(src, A, rule)
+    for bad in (0, -1.0, float("nan")):
+        with pytest.raises(handoff.HandoffError, match="a（每個棒次"):
+            handoff.load(src, bad, rule)
+
+
+# --- 命令列 ---
+
+
+def test_cli_fake_single_absence(capsys):
+    assert outage.main(["--fake", "--absent", "FK005"]) == 0
+    out = capsys.readouterr().out
+    assert "缺陣：假游擊（FK005），健康時守 SS" in out
+    assert "假工具人 進入先發，守 SS" in out
+    assert "純打擊：少打 0.126 分" in out
+    assert "不是預估少失分" in out and "沒有可信區間" in out
+    assert "單點依賴：無" in out
+
+
+def test_cli_handoff_double_absence_by_name(src, capsys):
+    assert outage.main(cli_args(src, "假左外", "FK012")) == 0
+    out = capsys.readouterr().out
+    assert "FAKE1 名單 2026-07-01" in out
+    assert "假救火游擊（FK012），健康時不先發" in out
+    # 推薦陣容用到的缺資料守位要標出來。
+    assert "以 0（同守位平均）代理：LF 假外野替補" in out
+
+
+def test_cli_single_point_dependency(capsys):
+    assert outage.main(["--fake", "--absent", "FK005", "FK007"]) == 0
+    out = capsys.readouterr().out
+    assert "← 單點依賴" in out
+    assert "單點依賴：SS（只剩假二壘）" in out
+
+
+def test_cli_infeasible_reports_shortage_without_cost(capsys):
+    assert outage.main(["--fake", "--absent", "FK001", "FK002"]) == 0
+    out = capsys.readouterr().out
+    assert "缺陣後：九席排不滿" in out and "C：沒有任何可行人選" in out
+    assert "少打" not in out and "移防鏈" not in out
+
+
+def test_cli_errors(src, capsys):
+    assert outage.main(["--fake", "--absent", "不存在"]) == 2
+    assert "找不到" in capsys.readouterr().err
+    assert outage.main(["--fake", "--absent", "FK005", "--setting", "nope"]) == 2
+    set_roster(src, status={"FK005": "unavailable"})
+    assert outage.main(cli_args(src, "FK005")) == 2
+    assert "已在名單標為不可用" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        outage.main(["--team", "FAKE1", "--absent", "FK005"])  # 真實資料缺參數
+    assert "--a" in capsys.readouterr().err
+
+
+def test_resolve_players():
+    names = {"P1": "王", "P2": "陳", "P3": "陳"}
+    assert outage.resolve_players(["P1", "王", "P2"], names) == ("P1", "P2")
+    with pytest.raises(ValueError, match="同名多人"):
+        outage.resolve_players(["陳"], names)

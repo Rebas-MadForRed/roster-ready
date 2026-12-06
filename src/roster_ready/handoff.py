@@ -1,0 +1,465 @@
+"""讀取資料交接約定（docs/data-contract.md）的檔案，組成求解用的 `scenario.Inputs`（#11）。
+
+一次讀一支球隊、一份名單日期、一個資料截止日的交接檔：
+
+| 表 | 路徑 |
+| --- | --- |
+| players | `data/processed/players.parquet` |
+| fielding | `data/processed/fielding/{cutoff_date}.parquet` |
+| projections | `artifacts/projections/{model_version}.parquet`（＋ `.meta.json`） |
+| defense_scores | `artifacts/defense/{defense_version}.parquet`（＋ `.meta.json`） |
+| roster | `data/manual/roster_{team_id}_{as_of_date}.csv` |
+| 資格人工覆寫 | `data/manual/eligibility_overrides.csv`（沒有這個檔就不覆寫） |
+
+依約定「交接檢查」擋下不一致的檔案，不自行修補：
+
+- ID 都要在 players 裡；守位合法；名單狀態只有 available／unavailable。
+- 進攻只收固定 Marcel（`n_draws = 1`、`draw = 0`）；名單球員都要有一列，未知球員不補造預測。
+- 進攻、fielding、守備的截止日相同，且不晚於名單日期；守備 meta 的進攻版本與 fielding 來源對得上。
+- 守備分數只取第一層 `trust`；沒有紀錄的球員 × 守位以 0 代理，另回傳 `defense_missing` 標示缺資料。
+
+`a`（每個棒次每場的平均打席數）由訓練期資料計算，交接表沒有這一欄，由呼叫端提供。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+
+from roster_ready import eligibility, fake_data, scenario
+from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
+
+ROSTER_COLUMNS: tuple[str, ...] = (
+    "team_id",
+    "as_of_date",
+    "player_id",
+    "status",
+    "fixed_position",
+    "note",
+)
+ROSTER_STATUSES: tuple[str, ...] = ("available", "unavailable")
+PROJECTION_COLUMNS: tuple[str, ...] = (
+    "model_version",
+    "player_id",
+    "target_season",
+    "draw",
+    "value_per_pa",
+)
+DEFENSE_COLUMNS: tuple[str, ...] = (
+    "defense_version",
+    "player_id",
+    "position",
+    "tier",
+    "score",
+    "sample_pa",
+    "shrunk",
+)
+TRUST = "trust"  # 第一層守位信任度
+FIXED_MARCEL = "marcel"
+
+
+class HandoffError(ValueError):
+    """交接檔不符合約定。訊息列出所有找到的問題。"""
+
+
+@dataclass(frozen=True)
+class Source:
+    """一組交接檔的位置。`root` 是 repo 根目錄（或測試用的暫存目錄）。"""
+
+    root: Path
+    team_id: str
+    as_of_date: str
+    cutoff_date: str
+    model_version: str
+    defense_version: str
+
+    @property
+    def players(self) -> Path:
+        return self.root / "data/processed/players.parquet"
+
+    @property
+    def fielding(self) -> Path:
+        return self.root / "data/processed/fielding" / f"{self.cutoff_date}.parquet"
+
+    @property
+    def projections(self) -> Path:
+        return self.root / "artifacts/projections" / f"{self.model_version}.parquet"
+
+    @property
+    def projections_meta(self) -> Path:
+        return self.root / "artifacts/projections" / f"{self.model_version}.meta.json"
+
+    @property
+    def defense(self) -> Path:
+        return self.root / "artifacts/defense" / f"{self.defense_version}.parquet"
+
+    @property
+    def defense_meta(self) -> Path:
+        return self.root / "artifacts/defense" / f"{self.defense_version}.meta.json"
+
+    @property
+    def roster(self) -> Path:
+        return self.root / "data/manual" / f"roster_{self.team_id}_{self.as_of_date}.csv"
+
+    @property
+    def overrides(self) -> Path:
+        return self.root / "data/manual/eligibility_overrides.csv"
+
+
+@dataclass(frozen=True)
+class Handoff:
+    """讀進來的名單與求解輸入。
+
+    - `unavailable`、`fixed`：名單檔的當天狀態，交給 `scenario.Scenario`。
+    - `defense_missing`：守備分數以 0 代理的（球員, 守位），只給介面標示，不影響求解。
+    """
+
+    inputs: scenario.Inputs
+    unavailable: tuple[str, ...]
+    fixed: dict[str, str]
+    defense_missing: frozenset[tuple[str, str]]
+    source: Source
+
+
+def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff:
+    """讀取並檢查一組交接檔。有任何不一致就丟 `HandoffError`，列出全部問題。"""
+    if not (isinstance(a, int | float) and math.isfinite(a) and a > 0):
+        raise HandoffError(f"a（每個棒次每場的平均打席數）必須是正數，收到 {a!r}")
+    _check_dates(source)
+    missing_files = [
+        str(p)
+        for p in (
+            source.players,
+            source.fielding,
+            source.projections,
+            source.projections_meta,
+            source.defense,
+            source.defense_meta,
+            source.roster,
+        )
+        if not p.exists()
+    ]
+    if missing_files:
+        raise HandoffError("找不到交接檔：\n- " + "\n- ".join(missing_files))
+
+    problems: list[str] = []
+    players = pd.read_parquet(source.players)
+    known = _players(players, problems)
+    roster = _roster(source, known, problems)
+    fielding = _fielding(source, known, problems)
+    value_per_pa = _projections(source, known, list(roster["player_id"]), problems)
+    defense, defense_missing = _defense(source, known, list(roster["player_id"]), problems)
+    if problems:
+        raise HandoffError("交接檔不符合約定：\n- " + "\n- ".join(problems))
+
+    ids = list(roster["player_id"])
+    table = players.assign(player_id=players["player_id"].astype(str)).set_index("player_id")
+    roster_players = pd.DataFrame(
+        {"player_id": ids, "player_name": [str(table.at[p, "player_name"]) for p in ids]}
+    )
+    overrides = eligibility.load_overrides(source.overrides) if source.overrides.exists() else None
+    inputs = scenario.Inputs(
+        players=roster_players,
+        fielding=fielding,
+        value_per_pa=value_per_pa,
+        defense=defense,
+        a=float(a),
+        rule=rule,
+        overrides=overrides,
+        label=(
+            f"{source.team_id} 名單 {source.as_of_date}"
+            f"（資料截止 {source.cutoff_date}，不含當日；進攻 {source.model_version}、"
+            f"守備 {source.defense_version}）"
+        ),
+    )
+    unavailable = tuple(roster.loc[roster["status"] == "unavailable", "player_id"])
+    fixed_rows = roster[roster["fixed_position"] != ""]
+    fixed = dict(zip(fixed_rows["fixed_position"], fixed_rows["player_id"], strict=True))
+    return Handoff(inputs, unavailable, fixed, frozenset(defense_missing), source)
+
+
+# --- 各表檢查 ---
+
+
+def _date(text: str, what: str) -> dt.date:
+    try:
+        return dt.date.fromisoformat(text)
+    except ValueError as e:
+        raise HandoffError(f"{what} 必須是 YYYY-MM-DD，收到 {text!r}") from e
+
+
+def _check_dates(source: Source) -> None:
+    as_of = _date(source.as_of_date, "名單日期")
+    cutoff = _date(source.cutoff_date, "資料截止日")
+    if cutoff > as_of:
+        raise HandoffError(
+            f"資料截止日 {source.cutoff_date} 晚於名單日期 {source.as_of_date}，"
+            "會用到名單日之後的比賽"
+        )
+
+
+def _require(frame: pd.DataFrame, columns: tuple[str, ...], what: str) -> None:
+    lacking = [c for c in columns if c not in frame.columns]
+    if lacking:
+        raise HandoffError(f"{what} 缺少欄位 {lacking}")
+
+
+def _unknown(ids, known: set[str], what: str, problems: list[str]) -> None:
+    bad = sorted(set(ids) - known)
+    if bad:
+        problems.append(f"{what} 有不在 players 裡的 player_id {bad}")
+
+
+def _players(players: pd.DataFrame, problems: list[str]) -> set[str]:
+    _require(players, ("player_id", "player_name"), "players")
+    ids = players["player_id"].astype(str)
+    dup = sorted(set(ids[ids.duplicated()]))
+    if dup:
+        problems.append(f"players 的 player_id 重複 {dup}")
+    return set(ids)
+
+
+def _roster(source: Source, known: set[str], problems: list[str]) -> pd.DataFrame:
+    roster = pd.read_csv(source.roster, dtype=str, keep_default_na=False)
+    _require(roster, ROSTER_COLUMNS, f"名單 {source.roster.name}")
+    roster = roster.apply(lambda c: c.str.strip())
+    where = f"名單 {source.roster.name}"
+    if roster.empty:
+        problems.append(f"{where} 沒有球員")
+    for col, want in (("team_id", source.team_id), ("as_of_date", source.as_of_date)):
+        bad = sorted(set(roster[col]) - {want})
+        if bad:
+            problems.append(f"{where} 的 {col} 應為 {want}，收到 {bad}")
+    dup = sorted(set(roster.loc[roster["player_id"].duplicated(), "player_id"]))
+    if dup:
+        problems.append(f"{where} 有重複球員 {dup}")
+    _unknown(roster["player_id"], known, where, problems)
+    bad_status = sorted(set(roster["status"]) - set(ROSTER_STATUSES))
+    if bad_status:
+        problems.append(f"{where} 的 status 只能是 {ROSTER_STATUSES}，收到 {bad_status}")
+    fixed = roster[roster["fixed_position"] != ""]
+    bad_pos = sorted(set(fixed["fixed_position"]) - set(POSITIONS))
+    if bad_pos:
+        problems.append(f"{where} 的 fixed_position 不是合法守位 {bad_pos}")
+    taken = fixed.loc[fixed["fixed_position"].duplicated(keep=False)]
+    for pos, group in taken.groupby("fixed_position"):
+        problems.append(f"{where}：{pos} 同時固定給 {sorted(group['player_id'])}")
+    off_fixed = sorted(fixed.loc[fixed["status"] == "unavailable", "player_id"])
+    if off_fixed:
+        problems.append(f"{where}：不可用的球員不能固定先發 {off_fixed}")
+    return roster
+
+
+def _fielding(source: Source, known: set[str], problems: list[str]) -> pd.DataFrame:
+    fielding = pd.read_parquet(source.fielding)
+    _require(fielding, eligibility.FIELDING_COLUMNS, f"fielding {source.fielding.name}")
+    fielding = fielding.assign(
+        player_id=fielding["player_id"].astype(str),
+        cutoff_date=fielding["cutoff_date"].astype(str),
+    )
+    bad = sorted(set(fielding["cutoff_date"]) - {source.cutoff_date})
+    if bad:
+        problems.append(f"fielding 的 cutoff_date 應為 {source.cutoff_date}，收到 {bad}")
+    _unknown(fielding["player_id"], known, "fielding", problems)
+    bad_pos = sorted(set(fielding["position"]) - set(FIELD_POSITIONS))
+    if bad_pos:
+        problems.append(f"fielding 有不合法的守位 {bad_pos}（DH 不列在 fielding）")
+    return fielding
+
+
+def _meta(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise HandoffError(f"{path.name} 不是合法的 JSON：{e}") from e
+
+
+def _projections(
+    source: Source, known: set[str], roster: list[str], problems: list[str]
+) -> pd.Series:
+    meta = _meta(source.projections_meta)
+    where = source.projections_meta.name
+    expect = {
+        "model_version": source.model_version,
+        "method": FIXED_MARCEL,
+        "n_draws": 1,
+        "train_cutoff_date": source.cutoff_date,
+    }
+    for key, want in expect.items():
+        if meta.get(key) != want:
+            problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {meta.get(key)!r}")
+
+    proj = pd.read_parquet(source.projections)
+    _require(proj, PROJECTION_COLUMNS, source.projections.name)
+    proj = proj.assign(player_id=proj["player_id"].astype(str))
+    where = source.projections.name
+    bad = sorted(set(proj["model_version"].astype(str)) - {source.model_version})
+    if bad:
+        problems.append(f"{where} 的 model_version 應為 {source.model_version}，收到 {bad}")
+    if not (proj["draw"] == 0).all():
+        problems.append(f"{where}：固定 Marcel 只能有 draw = 0")
+    _unknown(proj["player_id"], known, where, problems)
+    dup = sorted(set(proj.loc[proj["player_id"].duplicated(), "player_id"]))
+    if dup:
+        problems.append(f"{where} 有重複球員 {dup}")
+    lacking = sorted(set(roster) - set(proj["player_id"]))
+    if lacking:
+        problems.append(f"{where} 缺少名單球員 {lacking}；未知球員不補造預測")
+    proj = proj.drop_duplicates("player_id").set_index("player_id")
+    values = {}
+    for pid in roster:
+        if pid not in proj.index:
+            continue
+        v = proj.at[pid, "value_per_pa"]
+        if v is None or not math.isfinite(float(v)):
+            problems.append(f"{where}：{pid} 的 value_per_pa 不是有限數值（{v!r}）")
+            continue
+        values[pid] = float(v)
+    return pd.Series(values, name="value_per_pa", dtype=float)
+
+
+def _defense(
+    source: Source, known: set[str], roster: list[str], problems: list[str]
+) -> tuple[pd.DataFrame, set[tuple[str, str]]]:
+    meta = _meta(source.defense_meta)
+    where = source.defense_meta.name
+    expect = {
+        "defense_version": source.defense_version,
+        "tier": TRUST,
+        "cutoff_date": source.cutoff_date,
+        "model_version": source.model_version,
+    }
+    for key, want in expect.items():
+        if meta.get(key) != want:
+            problems.append(f"{where} 的 {key} 應為 {want!r}，收到 {meta.get(key)!r}")
+    fielding_source = str(meta.get("fielding_source") or "")
+    if Path(fielding_source).name != source.fielding.name:
+        problems.append(
+            f"{where} 的 fielding_source 應指向 {source.fielding.name}，收到 {fielding_source!r}"
+        )
+
+    scores = pd.read_parquet(source.defense)
+    _require(scores, DEFENSE_COLUMNS, source.defense.name)
+    scores = scores.assign(player_id=scores["player_id"].astype(str))
+    where = source.defense.name
+    bad = sorted(set(scores["defense_version"].astype(str)) - {source.defense_version})
+    if bad:
+        problems.append(f"{where} 的 defense_version 應為 {source.defense_version}，收到 {bad}")
+    bad_tier = sorted(set(scores["tier"].astype(str)) - {TRUST})
+    if bad_tier:
+        problems.append(f"{where} 只能是第一層 {TRUST!r}，收到 {bad_tier}")
+    _unknown(scores["player_id"], known, where, problems)
+    bad_pos = sorted(set(scores["position"]) - set(FIELD_POSITIONS))
+    if bad_pos:
+        problems.append(f"{where} 有不合法的守位 {bad_pos}（DH 沒有守備分數）")
+    dup = scores[scores.duplicated(["player_id", "position"], keep=False)]
+    if not dup.empty:
+        pairs = sorted(set(zip(dup["player_id"], dup["position"], strict=True)))
+        problems.append(f"{where} 有重複的球員 × 守位 {pairs}")
+    finite = scores["score"].map(lambda v: v is not None and math.isfinite(float(v)))
+    if not finite.all():
+        bad_rows = scores.loc[~finite]
+        pairs = sorted(zip(bad_rows["player_id"], bad_rows["position"], strict=True))
+        problems.append(f"{where} 的 score 不是有限數值 {pairs}")
+
+    table = pd.DataFrame(0.0, index=roster, columns=list(FIELD_POSITIONS))
+    present: set[tuple[str, str]] = set()
+    ok = scores[finite & scores["position"].isin(FIELD_POSITIONS)]
+    for pid, pos, value in zip(ok["player_id"], ok["position"], ok["score"], strict=True):
+        if pid in table.index:
+            table.at[pid, pos] = float(value)
+            present.add((pid, pos))
+    missing = {(p, pos) for p in roster for pos in FIELD_POSITIONS} - present
+    return table, missing
+
+
+# --- 假資料 ---
+
+FAKE_MODEL_VERSION = "marcel-2026-fake"
+FAKE_DEFENSE_VERSION = "trust-2026-fake"
+
+
+def fake_source(root: Path) -> Source:
+    return Source(
+        root=root,
+        team_id=fake_data.FAKE_TEAM_ID,
+        as_of_date=fake_data.FAKE_AS_OF_DATE,
+        cutoff_date=fake_data.FAKE_CUTOFF_DATE,
+        model_version=FAKE_MODEL_VERSION,
+        defense_version=FAKE_DEFENSE_VERSION,
+    )
+
+
+def write_fake(root: Path) -> Source:
+    """把 `fake_data` 的名單寫成交接約定的完整目錄結構（測試與示範用），回傳 `Source`。
+
+    守備分數只寫 `fake_data` 有列出的配對；其他配對讀回時以 0 代理並列入 `defense_missing`。
+    """
+    src = fake_source(root)
+    for path in (src.players, src.fielding, src.projections, src.defense, src.roster):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    fake_data.fake_players().to_parquet(src.players, index=False)
+    fake_data.fake_fielding().to_parquet(src.fielding, index=False)
+    vpa = fake_data.fake_value_per_pa()
+    pd.DataFrame(
+        {
+            "model_version": FAKE_MODEL_VERSION,
+            "player_id": list(vpa.index),
+            "target_season": 2026,
+            "draw": 0,
+            "value_per_pa": list(vpa),
+        }
+    ).to_parquet(src.projections, index=False)
+    _write_json(
+        src.projections_meta,
+        {
+            "model_version": FAKE_MODEL_VERSION,
+            "method": FIXED_MARCEL,
+            "train_seasons": [2023, 2024, 2025],
+            "train_cutoff_date": src.cutoff_date,
+            "target_season": 2026,
+            "n_draws": 1,
+            "seed": None,
+            "git_commit": None,
+            "data_manifest": None,
+            "diagnostics": None,
+            "created_at": None,
+        },
+    )
+    pairs = fake_data._DEFENSE  # noqa: SLF001 — 只寫有列出的配對，保留「缺資料」的區別
+    pd.DataFrame(
+        {
+            "defense_version": FAKE_DEFENSE_VERSION,
+            "player_id": [p for p, _ in pairs],
+            "position": [pos for _, pos in pairs],
+            "tier": TRUST,
+            "score": list(pairs.values()),
+            "sample_pa": 0,
+            "shrunk": False,
+        }
+    ).to_parquet(src.defense, index=False)
+    _write_json(
+        src.defense_meta,
+        {
+            "defense_version": FAKE_DEFENSE_VERSION,
+            "tier": TRUST,
+            "cutoff_date": src.cutoff_date,
+            "model_version": FAKE_MODEL_VERSION,
+            "fielding_source": f"data/processed/fielding/{src.fielding.name}",
+            "method": "fake",
+            "standardization": None,
+            "git_commit": None,
+            "created_at": None,
+        },
+    )
+    fake_data.fake_roster().to_csv(src.roster, index=False)
+    return src
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
