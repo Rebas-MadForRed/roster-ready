@@ -1,7 +1,7 @@
 # 2026-12-06 缺陣壓力測試命令列與交接檔讀取（#11）
 
 - 作者：Claude Code
-- Branch／PR：`claude/outage-cli`／#（待補）
+- Branch／PR：`claude/outage-cli`／#36
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
