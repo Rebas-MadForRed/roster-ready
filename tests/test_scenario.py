@@ -1,5 +1,6 @@
 """介面背後的情境計算（#11、#22）與 Streamlit 畫面的煙霧測試。"""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -93,6 +94,26 @@ def test_flips_use_outage_feasibility(inputs, scale):
     assert [s.lineup.assignment["2B"] for s in result.segments] == ["FK004", "FK015"]
 
 
+def test_export_attribution(inputs, scale):
+    # 真實資料標示 Rebas Open Data 與 ODC-By 1.0；合成資料不宣稱任何資料授權。
+    sc = scenario.Scenario(levels("example_balanced"), scale, absent=("FK005",))
+    fake = json.loads(outage_export.export_json(scenario.run(inputs, sc)))["data"]
+    assert fake["synthetic"] is True
+    assert fake["source"] is None and fake["license"] is None and fake["attribution"] is None
+    assert "合成示範資料" in fake["note"]
+
+    real_inputs = dataclasses.replace(inputs, is_fake=False, label="測試用真實標記")
+    real = json.loads(outage_export.export_json(scenario.run(real_inputs, sc)))["data"]
+    assert real["synthetic"] is False
+    assert real["source"] == {
+        "name": "Rebas Open Data",
+        "url": "https://github.com/rebas-tw/rebas.tw-open-data",
+    }
+    assert real["license"]["name"] == "ODC-By 1.0"
+    assert "Rebas Open Data" in real["attribution"] and "ODC-By 1.0" in real["attribution"]
+    assert real["note"] is None
+
+
 def test_unknown_players_are_rejected(inputs, scale):
     with pytest.raises(ValueError, match="缺陣"):
         scenario.run(inputs, scenario.Scenario(levels("example_offense"), scale, absent=("X",)))
@@ -127,6 +148,7 @@ def test_double_absence_download(inputs, scale):
         sc = scenario.Scenario(levels("example_balanced"), scale, absent=absent)
         payload = json.loads(outage_export.export_json(scenario.run(inputs, sc)))
         assert payload["data"]["synthetic"] is True
+        assert payload["data"]["source"] is None and payload["data"]["license"] is None
         assert payload["assumptions"]["absent"] == list(absent)
         assert payload["assumptions"]["position_weights"] == sc.weights
         assert payload["healthy"]["weighted"]["feasible"]
