@@ -1,7 +1,7 @@
 # 2026-12-07 真實缺陣案例轉成回測案例檔（#12 → #24）
 
 - 作者：Claude Code
-- Branch／PR：`claude/real-case-lineups`／#待補
+- Branch／PR：`claude/real-case-lineups`／#48
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
