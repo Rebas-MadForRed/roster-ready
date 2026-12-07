@@ -14,8 +14,10 @@
 - 各守位分開取，所以九人不一定在同一場一起先發過；案例來源照實寫明，不說成某一場的陣容。
 - 缺陣球員有出賽（打擊成績表上有他）的場次不算缺陣，排除並列出場數。
 - 同一守位次數並列時，取傷停期間最早先發的那位（固定順序，不另加偏好），並在報告標出。
-- 同一人在兩個守位都是最多時回報錯誤，不自行挑一個守位。
-- 還原不了就跳過並寫明原因，不猜：2023–2024 沒有 `fielderNames`，沒有逐打席守備陣容。
+- 依上面規則選完後，同一人被選進兩個守位時回報錯誤，不自行改選。兩人在兩個守位互相並列時，
+  依並列規則各歸其位，兩個守位都標並列。
+- 還原不了就跳過並寫明原因，不猜：用來計算的場次（缺陣球員沒出賽的）缺 `fielderNames` 時跳過；
+  2023–2024 沒有逐打席守備陣容。
 - `absence_date`（同時是資料截止日，不含當日）取傷停開始日：模型只用這天以前的資料，
   傷停期間的比賽只用來描述實際調度。
 """
@@ -284,7 +286,7 @@ def build(listed: ListedCase, games: list[Game]) -> Built:
         by_player.setdefault(p, []).append(pos)
     dup = {names[p]: ps for p, ps in by_player.items() if len(ps) > 1}
     if dup:
-        raise CaseError(f"{listed.case_id}：同一人是多個守位最常見的先發 {dup}，請人決定")
+        raise CaseError(f"{listed.case_id}：同一人被選進多個守位 {dup}，請人決定")
 
     side = used[0].side(listed.team)
     first, last = used[0], used[-1]

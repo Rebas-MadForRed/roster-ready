@@ -179,7 +179,7 @@ def test_same_player_leading_two_positions_is_an_error(tmp_path):
             game(5, "2025-05-14", moved("H13", "十三號", ("H02", "二號"))),
         ],
     )
-    with pytest.raises(real_cases.CaseError, match="同一人是多個守位最常見的先發"):
+    with pytest.raises(real_cases.CaseError, match="同一人被選進多個守位"):
         real_cases.build(listed(), games)
 
 
@@ -325,3 +325,19 @@ def test_repo_case_list_loads():
     assert len(cases) == 8
     assert {c.season for c in cases} == {2024, 2025, 2026}
     assert all(c.purpose in backtest.PURPOSES for c in cases)
+
+
+def test_two_players_swapping_positions_are_ties_not_an_error(tmp_path):
+    swapped = replace(replace(HOME_NINE, "SS", "H09", "九號"), "2B", "H02", "二號")
+    games = write_games(
+        tmp_path,
+        [
+            game(1, "2025-05-08", with_absent(HOME_NINE)),
+            game(2, "2025-05-11", HOME_NINE),  # SS 二號、2B 九號
+            game(3, "2025-05-12", swapped),  # 互換
+        ],
+    )
+    built = real_cases.build(listed(), games)
+    assert built.case.actual["SS"] == "H02"
+    assert built.case.actual["2B"] == "H09"
+    assert built.ties == ("2B", "SS")  # POSITIONS 順序
