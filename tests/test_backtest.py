@@ -299,6 +299,8 @@ def test_cli_real_case_applies_roster_status(real, capsys):
         ({"case_id": "nope"}, "沒有案例 'nope'"),
         ({"model_version": "marcel-typo"}, "找不到交接檔"),
         ({"setting": "nope"}, "找不到教練設定"),
+        ({"cases": "missing.csv"}, "讀不了案例檔"),
+        ({"cases": "."}, "讀不了案例檔"),
     ],
 )
 def test_cli_real_case_errors(real, capsys, change, message):
@@ -306,6 +308,8 @@ def test_cli_real_case_errors(real, capsys, change, message):
     args = real_args(src, cases, change.get("case_id", "r1"))
     if "model_version" in change:
         args[args.index("--model-version") + 1] = change["model_version"]
+    if "cases" in change:
+        args[args.index("--cases") + 1] = str(src.root / change["cases"])
     if "setting" in change:
         args += ["--setting", change["setting"]]
     assert backtest.main(args) == 2
@@ -329,7 +333,9 @@ def test_cli_real_case_absent_must_be_available_on_roster(real, capsys):
     [
         ["--cases", "x.csv", "--case", "r1"],  # 少了版本與 a
         ["--fake", "--case", "r1"],  # 真實案例的選項不能配 --fake
-        ["--fake", "--as-of", "2026-07-01"],
+        ["--fake", "--a", "4.2"],
+        # 名單日期固定是缺陣日：晚於缺陣日會用到之後的名單異動（Codex 審查）。
+        ["--cases", "x.csv", "--case", "r1", "--as-of", "2026-08-01"],
         [],  # 要選一種模式
     ],
 )

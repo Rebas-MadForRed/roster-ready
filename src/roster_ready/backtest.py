@@ -360,11 +360,11 @@ def load_real(
     defense_version: str,
     a: float,
     rule: eligibility.EligibilityRule,
-    as_of: str | None = None,
 ) -> handoff.Handoff:
     """讀真實案例在缺陣日的交接檔。
 
-    資料截止日就是缺陣日（不含當日），所以模型只用缺陣前的資料。名單日期預設也是缺陣日：
+    資料截止日就是缺陣日（不含當日），所以模型只用缺陣前的資料。名單日期也固定是缺陣日：
+    交接檢查要求名單日期不早於截止日，而晚於缺陣日的名單會帶進之後的異動（時間洩漏）。
     那天的名單裡缺陣球員還在、標為可上場，缺陣由案例決定；名單上其他不可用的人照名單套用。
     """
     if case.kind != "real":
@@ -372,7 +372,7 @@ def load_real(
     source = handoff.Source(
         root,
         case.team_id,
-        as_of or case.absence_date,
+        case.absence_date,
         case.absence_date,
         model_version,
         defense_version,
@@ -411,7 +411,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--case", help="案例檔裡的 case_id")
     parser.add_argument("--root", type=Path, default=root, help="交接檔所在的 repo 根目錄")
-    parser.add_argument("--as-of", help="名單日期 YYYY-MM-DD（預設是缺陣日）")
     parser.add_argument("--model-version", help="projections 的 model_version（截止日＝缺陣日）")
     parser.add_argument("--defense-version", help="defense_scores 的 defense_version")
     parser.add_argument("--a", type=float, help="每個棒次每場平均打席數（由訓練期資料計算）")
@@ -429,9 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         if lacking:
             parser.error(f"真實案例需要 {' '.join(lacking)}")
     else:
-        given = [
-            f"--{n.replace('_', '-')}" for n in (*real, "as_of") if getattr(args, n) is not None
-        ]
+        given = [f"--{n.replace('_', '-')}" for n in real if getattr(args, n) is not None]
         if given:
             parser.error(f"{' '.join(given)} 只用在 --cases（真實案例）")
 
@@ -448,13 +445,13 @@ def main(argv: list[str] | None = None) -> int:
             fixed: dict[str, str] = {}
             missing: frozenset[tuple[str, str]] = frozenset()
         else:
-            cases = {c.case_id: c for c in load_cases(args.cases)}
+            cases = {c.case_id: c for c in _config(load_cases, args.cases, "案例檔")}
             if args.case not in cases:
                 raise ValueError(f"{args.cases} 裡沒有案例 {args.case!r}，有：{sorted(cases)}")
             case = cases[args.case]
             rule = _config(eligibility.load_rule, args.eligibility, "資格規則")
             loaded = load_real(
-                case, args.root, args.model_version, args.defense_version, args.a, rule, args.as_of
+                case, args.root, args.model_version, args.defense_version, args.a, rule
             )
             inputs, unavailable, fixed = loaded.inputs, loaded.unavailable, loaded.fixed
             missing = loaded.defense_missing
