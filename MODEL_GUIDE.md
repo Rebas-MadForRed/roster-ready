@@ -2,6 +2,29 @@
 
 The supported forecast is fixed Marcel. The solver maximizes expected batting and position-specific fielding contribution under roster, eligibility, availability, and workload constraints. The `customize` package is an MLB/reference workflow. The `cpbl` package is only an ingestion placeholder; the A/B handoff follows [contract #17](docs/data-contract.md). No new model or solver is introduced here. CPBL ingestion, RE24 calibration, and the defensive trust export are pending.
 
+## Run the Rebas CPBL prototype
+
+```powershell
+uv run python -m roster_ready.cpbl --download --team HCHks --as-of 2026-07-02 --recent-roster-days 30 --unavailable paNxV --output data/cpbl/processed/brothers_catcher_absence
+```
+
+This is a hypothetical catcher absence based on the CTBC Brothers' 2026 schedule. `--download` fetches missing regular-season ZIP archives listed in the team manifest to `data/raw/rebas/zips/`. The importer checks their SHA‑256 hashes and skips bundled season aggregate JSON files. Remove `--download` to run from cached archives. Use `--end` to cover multiple games.
+
+For a real decision, replace `--recent-roster-days` with `--roster PATH.csv`. The UTF‑8 roster requires `team_id`, `as_of_date`, `player_id` and `status` (`available` or `unavailable`). Optional fields are `player_name` and `fixed_position`. The demo's recent-appearance pool approximates membership without asserting active status. `--baseline PATH.json` can override the prior opening lineup with a nine-position map. `--min-games` and `--catcher-min-games` set the position thresholds separately. Both defaults are provisional at five observed games.
+
+The output contains `snapshot.json`, `scenario.json`, `report.json`, `players.parquet`, `fielding.parquet`, `projections.parquet`, and `projections.meta.json`. The forecast uses game box score PA totals, joins identities within each game and side, and excludes the cutoff date from every input count. The fielding export reports games, starts and defensive PA from 2025–2026. The CPBL report shows a point estimate. The offensive index uses provisional weights and has yet to be calibrated to CPBL RE24. Defensive run value, coach trust weighting and the final B-line export contract remain separate integration work. Data attribution: [Rebas Open Data, ODC-By 1.0](https://github.com/rebas-tw/rebas.tw-open-data).
+
+## Test the combined local workspace
+
+```powershell
+uv sync --locked
+uv run pytest
+uv run python -X utf8 -m roster_ready.outage --root artifacts/brothers-20260702-handoff --team HCHks --as-of 2026-07-02 --cutoff 2026-07-02 --model-version marcel-2026-rebas-3784e5b6bb7b --defense-version trust-demo-2026-07-02-00edde3f4926 --a 4.1782407407407405 --setting example_balanced --absent rfEOE
+uv run streamlit run src/roster_ready/app.py
+```
+
+The terminal case uses the local Rebas handoff and a hypothetical shortstop absence. Its roster is estimated from earlier appearances. The Streamlit app uses its bundled synthetic roster. The raw CPBL archives are shared by the importer, projection runner, and CPBL prototype at `data/raw/rebas/zips/`.
+
 ## Run a custom snapshot
 
 ```powershell

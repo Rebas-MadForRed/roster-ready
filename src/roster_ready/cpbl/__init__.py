@@ -1,1 +1,1 @@
-"""Reserved for the direct Rebas Open Data workflow."""
+"""Cutoff-safe CPBL lineup prototyping with Rebas Open Data."""
