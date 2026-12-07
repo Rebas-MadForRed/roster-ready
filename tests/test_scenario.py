@@ -429,3 +429,15 @@ def test_app_roster_field_only_after_roster_changes():
         c.value for c in at.tabs[0].caption if c.value.startswith("淡藍底：和名單未調整時")
     )
     assert "灰字：不可上場" in legend and "固定：名單設定指定的先發" in legend
+
+
+def test_app_long_text_is_not_squeezed_into_table_cells():
+    """表格欄位放不下整句話：DH 人選改寫成一句；翻轉提示不放在完整數字表裡，改列在表格下面。"""
+    at = app().run()
+    depth = next(d.value for d in at.dataframe if "可排人數" in d.value.columns)
+    dh = depth.set_index("守位").loc["DH 指定打擊"]
+    assert dh["人選"] == "所有可上場的球員" and dh["可排人數"] > 3
+    full = next(d.value for d in at.dataframe if "整套進攻差" in d.value.columns)
+    assert "翻轉提示" not in full.columns and "提醒" not in full.columns
+    notes = next(m.value for m in at.tabs[3].markdown if m.value.startswith("- **C**："))
+    assert notes.count("\n- **") == 8  # 九個守位各一行

@@ -417,8 +417,9 @@ h3 {
   margin: 0;
   padding-left: 1.1rem;
 }
-:is(.st-key-outage_change, .st-key-outage_reason) [data-testid="stMarkdownContainer"] {
-  margin-bottom: 0;
+:is(.st-key-outage_change, .st-key-outage_reason) [data-testid="stMarkdownContainer"],
+:is(.st-key-outage_change, .st-key-outage_reason) [data-testid="stCaptionContainer"] {
+  margin-bottom: 0; /* Streamlit 預設 -1rem，最後一行字會超出卡片底部被切掉 */
 }
 [class*="st-key-why_"] {
   background: var(--rr-card);

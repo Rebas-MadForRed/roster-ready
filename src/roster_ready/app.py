@@ -698,18 +698,36 @@ def depth_section(report: scenario.Report) -> None:
     st.subheader("缺陣後各守位還能排誰")
     names = report.names
     depth = report.depth()
+    sc = report.scenario
+    everyone = {p for p in report.inputs.roster if p not in sc.unavailable and p not in sc.absent}
+
+    def who(players) -> str:
+        # DH 通常人人都能排；全列出來會超出欄寬，改寫成一句
+        if len(players) > 3 and set(players) == everyone:
+            return "所有可上場的球員"
+        return "、".join(names[p] for p in players)
+
     view = pd.DataFrame(
         {
             "守位": [pos_label(p) for p in depth["position"]],
             "可排人數": depth["count"],
-            "人選": ["、".join(names[p] for p in ps) for ps in depth["players"]],
+            "人選": [who(ps) for ps in depth["players"]],
             "提醒": [
                 "⚠ 單點依賴" if s else ("❌ 無人可排" if c == 0 else "")
                 for s, c in zip(depth["single_point"], depth["count"], strict=True)
             ],
         }
     )
-    st.dataframe(view, hide_index=True, width="stretch")
+    st.dataframe(
+        view,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "守位": st.column_config.TextColumn(width="small"),
+            "可排人數": st.column_config.NumberColumn(width="small"),
+            "人選": st.column_config.TextColumn(width="large"),
+        },
+    )
 
 
 def weighted_changes_section(report: scenario.Report) -> None:
@@ -1090,6 +1108,9 @@ def explain_tab(
             "次佳：把推薦人選從這個守位拿掉後重新求解的最佳配置；差距是整套陣容（含連鎖移防），"
             "推薦配置 − 次佳配置。進攻與守備偏好分分開列，不相加。"
         )
+        # 翻轉提示是整句話，放在表格欄位裡會被截斷；逐守位列在表格下面。
+        st.markdown("**翻轉提示與提醒**")
+        st.markdown("\n".join(full_notes(expl, names)))
 
 
 def _num(x: float | None, digits: int = 3) -> str:
@@ -1178,15 +1199,22 @@ def full_numbers(expl: reason_card.Explanation, names: dict[str, str]) -> pd.Dat
                 "守備信任": _trust(c.pick),
                 "權重": "—" if c.pick.weight is None else f"{c.pick.weight:g}",
                 "偏好分": "—" if c.pick.is_dh else _num(c.pick.preference),
-                "累計先發": "—" if c.starts is None else c.starts,
+                # 混用數字和「—」會讓 Arrow 轉換失敗（main 上原本的警告），統一用文字
+                "累計先發": "—" if c.starts is None else str(c.starts),
                 "次佳": names[alt.side.player_id] if alt else _no_alternative(c),
                 "整套進攻差": _num(alt.batting_gap) if alt else "—",
                 "整套偏好分差": _num(alt.preference_gap) if alt else "—",
-                "翻轉提示": reason_card.flip_text(c, names),
-                "提醒": "；".join(c.warnings),
             }
         )
     return pd.DataFrame(rows)
+
+
+def full_notes(expl: reason_card.Explanation, names: dict[str, str]) -> list[str]:
+    return [
+        f"- **{c.position}**：{reason_card.flip_text(c, names)}"
+        + "".join(f" ⚠ {w}" for w in c.warnings)
+        for c in expl.cards
+    ]
 
 
 # --- 主程式 ---
