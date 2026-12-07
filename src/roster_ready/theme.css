@@ -112,12 +112,17 @@ h3 {
   gap: 0;
 }
 .st-key-levels_group [data-testid="stHorizontalBlock"] {
-  padding: 0.4375rem 0;
+  padding: 0.625rem 0;
   align-items: center;
   flex-wrap: nowrap;
 }
 .st-key-levels_group > [data-testid="stLayoutWrapper"] + [data-testid="stLayoutWrapper"] {
   border-top: 0.5px solid var(--rr-line);
+}
+/* Streamlit 的 markdown 容器預設 margin-bottom -1rem；守位名稱的高度會被算成 8px，
+   垂直置中時文字比按鈕低 8px。 */
+.st-key-levels_group [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0;
 }
 .st-key-levels_group [data-testid="stMarkdownContainer"] p {
   font-size: 0.9375rem;
@@ -311,6 +316,10 @@ h3 {
   border-radius: 14px;
   box-shadow: var(--rr-shadow-hairline);
   padding: 0.25rem 1rem;
+}
+/* 同上：不歸零的話最後一列會凸出卡片底部，上下留白不對稱 */
+:is(.st-key-moves, .st-key-detail_moves) [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0;
 }
 :is(.st-key-moves, .st-key-detail_moves) ul {
   list-style: none;
