@@ -1,7 +1,7 @@
 # 2026-12-07 決賽投影前的介面整理（第 1 批）
 
 - 作者：Claude Code
-- Branch／PR：`claude/demo-polish`／#（待補）
+- Branch／PR：`claude/demo-polish`／#45
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
