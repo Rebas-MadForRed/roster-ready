@@ -337,6 +337,44 @@ h3 {
   padding-right: 1.5rem;
 }
 
+/* ---------- 結果說明（理由卡，#23） ---------- */
+.st-key-verdict {
+  background: var(--rr-card);
+  border-radius: 18px;
+  box-shadow: var(--rr-shadow-hairline);
+  padding: 1.5rem 1.75rem;
+  margin-top: 0.5rem;
+}
+.st-key-verdict p {
+  font-family: var(--rr-font-display);
+  font-size: 1.5rem;
+  line-height: 1.42;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+[class*="st-key-why_"] {
+  background: var(--rr-card);
+  border-radius: 18px;
+  box-shadow: var(--rr-shadow-hairline);
+  border: 0 !important;
+}
+[class*="st-key-why_"] h4 {
+  font-family: var(--rr-font-display) !important;
+  font-size: 1.5rem;
+  letter-spacing: -0.02em;
+}
+[class*="st-key-why_"] [data-testid="stMarkdownContainer"] code {
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--rr-primary);
+  border-radius: 6px;
+  padding: 1px 7px;
+  vertical-align: 3px;
+}
+
 /* ---------- 球員資訊視窗（st.dialog，設計系統 PlayerSheet） ---------- */
 /* 背號頭像：照片來源確定前的佔位；中性灰，不用球隊色 */
 .rr-who {
