@@ -1,7 +1,7 @@
 # 2026-12-07 結果說明結論卡上下留白對稱
 
 - 作者：Claude Code
-- Branch／PR：`claude/verdict-card-spacing`／#（開 PR 後補）
+- Branch／PR：`claude/verdict-card-spacing`／#41
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
