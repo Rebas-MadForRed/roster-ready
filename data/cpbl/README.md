@@ -26,8 +26,8 @@ The runner verifies the pinned [Rebas Open Data manifest](../manifests/rebas-ope
 ### Method
 
 - Use 2023–2025 only and freeze all inputs at the exclusive cutoff of January 1, 2026. Fixed Marcel weights the player's season counts 5:4:3, normalized to 1.0:0.8:0.6 so that the newest season has a weight of one. The model adds 200 equivalent plate appearances at the similarly weighted training league rates and subtracts the training league's expected runs per PA from each projection.
-- For each of the 24 base-out states, average runs remaining in the half-inning over recorded terminal batting events in complete training halves. Use the batting team's score before and after the terminal event to count runs scored. Under the specified convention, the event value is **RE before − RE after + runs scored**. The third out has zero post-event expectancy. Events in shortened halves can receive a value using the observed post-event state, but those halves do not estimate the expectancy table. The date and league baseline stay frozen for 2026 evaluation.
-- Average the training play values by six batting outcomes, then apply those values to projected outcome probabilities. The specified sign reverses the change-in-expectancy term in Rebas's published RE24. For example, the training average of BB/HBP is −0.259 using this convention. Treat the output as a score under the requested formula. [Rebas PA schema and example](https://github.com/rebas-tw/rebas.tw-open-data/blob/main/schema/PA.md)
+- For each of the 24 base-out states, average runs remaining in the half-inning over completed batting events in training halves that reached three outs. The event value is **RE after − RE before + runs scored**, with runs calculated from the batting team's score change on the event. The third out has zero post-event expectancy. For walk-offs and other shortened halves, evaluate batting events using their observed post-event base-out states. The training table uses only halves that reached three outs.
+- Average the training play values by six batting outcomes, then apply those values to projected outcome probabilities. For example, a walk or hit-by-pitch is worth +0.314 runs on average before subtracting the league baseline. The `cpbl-2026-marcel-200pa-re24-after-before-v2` export uses the corrected formula. The `pre-post-v1` export used the reversed change in expectancy and is superseded. [Rebas PA schema and example](https://github.com/rebas-tw/rebas.tw-open-data/blob/main/schema/PA.md)
 - Official box totals furnish player PA counts. Blank and `IGNORE` play rows carry no completed batting result. Three ambiguous `H` rows in 2024 can inform the state table but are excluded from outcome-specific averages. The 2024 play feed has one extra completed row versus the official boxes. The 2026 play and box denominators reconcile for each player.
 - The primary actual uses each 2026 PA's observed base-out transition and score change with the frozen table. The secondary actual applies the same training weights to the player's observed 2026 event mix, which removes the realized sequencing and base-out context. Both use the training league baseline. CSV errors are projected minus observed. Players with no pre-2026 PA appear only in evaluation with blank forecasts.
 
@@ -37,12 +37,12 @@ The model produced 217 projections. The holdout contains 360 games and 27,091 PA
 
 | Matched cohort | Players | RMSE vs. observed plays | PA-weighted RMSE | RMSE vs. observed event mix |
 | --- | ---: | ---: | ---: | ---: |
-| All | 161 | 66.52 | 27.68 | 33.89 |
-| At least 100 actual PA | 80 | 25.04 | 23.83 | 12.37 |
-| At least 200 actual PA | 59 | 23.21 | 22.79 | 10.56 |
-| Fewer than 200 training PA | 65 | 85.91 | 35.68 | 47.07 |
+| All | 161 | 63.73 | 27.23 | 58.10 |
+| At least 100 actual PA | 80 | 24.46 | 21.53 | 19.86 |
+| At least 200 actual PA | 59 | 19.62 | 19.04 | 15.60 |
+| Fewer than 200 training PA | 65 | 75.54 | 38.17 | 71.69 |
 
-Errors are in runs per 600 PA. The proposal quotes 18.0 RMSE for 2026. Even among players with at least 200 actual PA, the observed-play RMSE here is 5.21 higher. The historical cohort and scoring calculation are unverified, so the difference is descriptive. [Proposal, page 9](../../docs/references/proposal.pdf)
+Errors are in runs per 600 PA. The proposal quotes 18.0 RMSE for 2026. The observed-play RMSE for players with at least 200 actual PA is 1.62 higher. The historical cohort and scoring calculation are unverified, so the difference is descriptive. [Proposal, page 9](../../docs/references/proposal.pdf)
 
 Run `uv run pytest tests/test_cpbl_projections.py` for independent hand-calculated play, shrinkage, and holdout values.
 

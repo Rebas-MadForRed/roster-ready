@@ -30,7 +30,7 @@ from roster_ready.marcel import DEFAULT_WEIGHTS, fixed_preseason
 TRAIN_SEASONS = (2023, 2024, 2025)
 CUTOFF = date(2026, 1, 1)
 PRIOR_PA = 200
-MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-pre-post-v1"
+MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-after-before-v2"
 EVENTS = ("other", "BB_HBP", "1B", "2B", "3B", "HR")
 SCHEMA = pa.schema(
     [
@@ -263,7 +263,7 @@ def run(manifest, archives, output, download=False):
             league_event_rates=dict(zip(EVENTS, league.tolist(), strict=True)),
             event_runs=dict(zip(EVENTS, values.tolist(), strict=True)),
             league_runs_per_pa=baseline,
-            re24_formula="RE_before - RE_after + runs_on_play",
+            re24_formula="RE_after - RE_before + runs_on_play",
         ),
     )
     records = [
