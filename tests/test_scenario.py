@@ -236,6 +236,32 @@ def test_app_real_data_can_mark_real_case(monkeypatch):
         st.cache_resource.clear()
 
 
+def test_app_keeps_choices_through_fixed_starter_conflict():
+    # 固定先發衝突時，缺陣測試以下的選單都不會畫出來；修正後要保留原本的選擇，不能回到預設。
+    at = app().run()
+    at.multiselect(key="absent").set_value(["FK002", "FK006"]).run()
+    at.selectbox(key="flip_pos").select("2B").run()
+    first = at.multiselect(key="candidates").value[0]
+    at.multiselect(key="candidates").set_value([first]).run()
+    at.segmented_control(key="reinforce_mode").set_value("純打擊").run()
+    assert not at.exception
+
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert any("固定先發衝突" in e.value for e in at.error)
+    at.session_state["roster_editor"] = {"edited_rows": {}, "added_rows": [], "deleted_rows": []}
+    at.run()
+    assert not at.exception
+    assert at.multiselect(key="absent").value == ["FK002", "FK006"]
+    assert at.selectbox(key="flip_pos").value == "2B"
+    assert at.multiselect(key="candidates").value == [first]
+    assert at.segmented_control(key="reinforce_mode").value == "純打擊"
+
+
 def test_app_switching_example_updates_levels_and_gate():
     at = app().run()
     at.selectbox(key="example").select("example_defense").run()

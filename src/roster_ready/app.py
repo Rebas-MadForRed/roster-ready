@@ -328,7 +328,7 @@ def case_kind_picker(inputs: scenario.Inputs) -> str:
         required=True,
         disabled=inputs.is_fake,
         help="選「真實缺陣案例」前，請確認這次缺陣真的發生過。假資料一律是假設情境。",
-        # 固定先發衝突時這個切換不會畫出來；保留選擇，修正後不會默默改回假設。
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
         persist_state="page",
     )
     if kind == "hypothetical":
@@ -350,6 +350,8 @@ def absent_picker(inputs: scenario.Inputs, unavailable) -> tuple[str, ...]:
         choices,
         format_func=lambda p: f"{names[p]}（{p}）",
         key="absent",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     return tuple(absent)
 
@@ -647,6 +649,8 @@ def flip_section(report: scenario.Report) -> None:
         index=FIELD_POSITIONS.index("SS"),
         format_func=pos_label,
         key="flip_pos",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     result = report.flips(pos)
     st.caption(
@@ -718,6 +722,8 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
         default=list(table["candidate_id"]),
         format_func=lambda c: f"{table.set_index('candidate_id').at[c, 'name']}（{c}）",
         key="candidates",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     if not chosen:
         st.info("請至少選一位候選人。", icon=ICON_INFO)
@@ -730,6 +736,8 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
         ["加權", "純打擊"],
         default="加權",
         key="reinforce_mode",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
         format_func=lambda m: "目前教練設定（加權）" if m == "加權" else "純打擊",
         required=True,
     )
@@ -841,6 +849,8 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
         list(options),
         format_func=lambda c: candidate_label(options[c].candidate),
         key="reinforce_detail",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     opt = options[cid]
     names = {**result.base.report.names, cid: opt.candidate.name}
