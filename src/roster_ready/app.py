@@ -328,6 +328,8 @@ def case_kind_picker(inputs: scenario.Inputs) -> str:
         required=True,
         disabled=inputs.is_fake,
         help="選「真實缺陣案例」前，請確認這次缺陣真的發生過。假資料一律是假設情境。",
+        # 固定先發衝突時這個切換不會畫出來；保留選擇，修正後不會默默改回假設。
+        persist_state="page",
     )
     if kind == "hypothetical":
         st.caption("假設情境：這次缺陣不是實際發生的事件；下載的資料也標為假設（case_kind）。")

@@ -216,6 +216,21 @@ def test_app_real_data_can_mark_real_case(monkeypatch):
         assert not at.exception
         assert any(c.value.startswith("真實缺陣案例") for c in at.caption)
         assert any("**情境**：真實缺陣案例" in m.value for m in at.markdown)
+
+        # Codex 審查：固定先發衝突時切換不會畫出來，修正後仍要保留「真實」，不能默默改回假設。
+        conflict = {"edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}}}
+        at.session_state["roster_editor"] = {**conflict, "added_rows": [], "deleted_rows": []}
+        at.run()
+        assert any("固定先發衝突" in e.value for e in at.error)
+        at.session_state["roster_editor"] = {
+            "edited_rows": {},
+            "added_rows": [],
+            "deleted_rows": [],
+        }
+        at.run()
+        assert not at.exception
+        assert at.segmented_control(key="case_kind").value == "real"
+        assert any("**情境**：真實缺陣案例" in m.value for m in at.markdown)
     finally:
         st.cache_data.clear()
         st.cache_resource.clear()

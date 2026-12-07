@@ -12,6 +12,7 @@
   - 結果說明頁「這次的設定」多一列「情境」。
   - 匯出的 JSON 在 `assumptions` 加 `case_kind`（`hypothetical` 或 `real`）。`export_json` 預設 `hypothetical`；假資料標 `real` 或給其他值都報錯。
 - 側欄底部的資料來源改成跟著資料走：假資料寫「合成示範資料，不是 Rebas Open Data，不附資料授權聲明」，真實資料寫 Rebas Open Data 與 ODC-By 1.0。文字直接取 #38 匯出用的常數，畫面和匯出一致。
+- 依 Codex review 修正（第三個 commit）：固定先發衝突時切換不會畫出來，Streamlit 會清掉它的值，修正衝突後「真實」會默默變回「假設」。切換改用 `persist_state="page"` 保留選擇，真實資料測試補上「選真實 → 製造衝突 → 修正」的流程。
 - `tests/test_scenario.py` 新增 3 個測試：匯出的 `case_kind`、假資料畫面的標示、換成非假資料時可以選真實案例；下載測試加檢查預設值。
 
 ## 驗證結果
