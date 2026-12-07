@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from roster_ready import coach, scenario
+from roster_ready import coach, eligibility, handoff, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
@@ -264,8 +264,12 @@ def _name(pid: str, names: Mapping[str, str]) -> str:
     return names.get(pid, f"{pid}（不在名單）")
 
 
-def comparison_text(cmp: Comparison, names: Mapping[str, str]) -> str:
-    """一個案例的回測比較（純文字）。"""
+def comparison_text(
+    cmp: Comparison,
+    names: Mapping[str, str],
+    defense_missing: frozenset[tuple[str, str]] = frozenset(),
+) -> str:
+    """一個案例的回測比較（純文字）。`defense_missing` 是守備分數以 0 代理的（球員, 守位）。"""
     case, sc = cmp.case, cmp.report.scenario
     title = f"案例 {case.case_id}（{case.team_id}，缺陣日 {case.absence_date}）"
     if case.dev_demo:
@@ -288,6 +292,19 @@ def comparison_text(cmp: Comparison, names: Mapping[str, str]) -> str:
         ids = {pair.player_id, *(s.lineup.assignment[pair.position] for s in cmp.sides)}
         mark = "" if len(ids) == 1 else " *"  # 依 player_id 判斷，同名不同人也標出
         lines.append(f"  {pair.position:<3} {'｜'.join(row)}{mark}")
+    weights = sc.weights
+    used = {(p.player_id, p.position) for p in cmp.pairs if p.known}
+    used |= {(s.lineup.assignment[pos], pos) for s in cmp.sides for pos in POSITIONS}
+    # 權重 0 的守位不讀守備分數，代理與否不影響比較，不列。
+    proxied = sorted(
+        ((pid, pos) for pid, pos in used & defense_missing if weights.get(pos, 0.0) > 0),
+        key=lambda x: (POSITIONS.index(x[1]), x[0]),
+    )
+    if proxied:
+        lines.append(
+            "上表守備信任分數缺資料、以 0（同守位平均）代理："
+            + "、".join(f"{pos} {_name(pid, names)}" for pid, pos in proxied)
+        )
     lines.append("")
 
     # 1. 一致性
@@ -328,32 +345,137 @@ def comparison_text(cmp: Comparison, names: Mapping[str, str]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """`python -m roster_ready.backtest --fake`：假資料示範。
+def _config(loader, path: Path, what: str):
+    """讀設定檔；讀不了時回報檔名，不丟 traceback。"""
+    try:
+        return loader(path)
+    except Exception as e:
+        raise ValueError(f"讀不了{what} {path}：{type(e).__name__}: {e}") from e
 
-    真實案例要用缺陣日的交接檔建 `Inputs`，等交接檔讀取（PR #36）合併後接上。
+
+def load_real(
+    case: Case,
+    root: Path,
+    model_version: str,
+    defense_version: str,
+    a: float,
+    rule: eligibility.EligibilityRule,
+    as_of: str | None = None,
+) -> handoff.Handoff:
+    """讀真實案例在缺陣日的交接檔。
+
+    資料截止日就是缺陣日（不含當日），所以模型只用缺陣前的資料。名單日期預設也是缺陣日：
+    那天的名單裡缺陣球員還在、標為可上場，缺陣由案例決定；名單上其他不可用的人照名單套用。
+    """
+    if case.kind != "real":
+        raise ValueError(f"{case.case_id} 是假設案例，不計入回測")
+    source = handoff.Source(
+        root,
+        case.team_id,
+        as_of or case.absence_date,
+        case.absence_date,
+        model_version,
+        defense_version,
+    )
+    loaded = handoff.load(source, a, rule)
+    outside = sorted(set(case.absent) - set(loaded.inputs.roster))
+    if outside:
+        raise ValueError(f"{case.case_id}：缺陣球員 {outside} 不在 {source.as_of_date} 的名單上")
+    clash = sorted(set(case.absent) & set(loaded.unavailable))
+    if clash:
+        raise ValueError(
+            f"{case.case_id}：缺陣球員 {clash} 已在名單標為不可用，健康基準也不會排他；"
+            "名單請標為可上場，缺陣由案例決定"
+        )
+    return loaded
+
+
+def main(argv: list[str] | None = None) -> int:
+    """回測一個案例。
+
+    - `--fake`：假資料示範。
+    - `--cases 檔案 --case 案例`：真實案例，讀缺陣日的交接檔（資料截止日＝缺陣日）。
+      每個案例的截止日不同，進攻與守備版本也不同，所以一次跑一案。
     """
     import argparse
     import sys
 
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="缺陣案例回測：模型建議和實際調度的比較（#24）")
-    parser.add_argument("--fake", action="store_true", required=True, help="用假資料示範案例")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--fake", action="store_true", help="用假資料示範案例")
+    mode.add_argument(
+        "--cases",
+        type=Path,
+        help="案例檔（例如 real_cases 輸出的 data/processed/outage_cases.csv）",
+    )
+    parser.add_argument("--case", help="案例檔裡的 case_id")
+    parser.add_argument("--root", type=Path, default=root, help="交接檔所在的 repo 根目錄")
+    parser.add_argument("--as-of", help="名單日期 YYYY-MM-DD（預設是缺陣日）")
+    parser.add_argument("--model-version", help="projections 的 model_version（截止日＝缺陣日）")
+    parser.add_argument("--defense-version", help="defense_scores 的 defense_version")
+    parser.add_argument("--a", type=float, help="每個棒次每場平均打席數（由訓練期資料計算）")
     parser.add_argument(
         "--setting", default="example_balanced", help="config/coach_settings/ 的 id"
     )
+    parser.add_argument("--settings-dir", type=Path, default=root / "config/coach_settings")
+    parser.add_argument("--levels", type=Path, default=root / "config/coach_levels.toml")
+    parser.add_argument("--eligibility", type=Path, default=root / "config/eligibility.toml")
     args = parser.parse_args(argv)
 
-    settings = coach.load_all_settings(root / "config/coach_settings")
-    if args.setting not in settings:
-        print(f"錯誤：找不到教練設定 {args.setting!r}，可用：{sorted(settings)}", file=sys.stderr)
+    real = ("case", "model_version", "defense_version", "a")
+    if args.cases is not None:
+        lacking = [f"--{n.replace('_', '-')}" for n in real if getattr(args, n) is None]
+        if lacking:
+            parser.error(f"真實案例需要 {' '.join(lacking)}")
+    else:
+        given = [
+            f"--{n.replace('_', '-')}" for n in (*real, "as_of") if getattr(args, n) is not None
+        ]
+        if given:
+            parser.error(f"{' '.join(given)} 只用在 --cases（真實案例）")
+
+    try:
+        scale = _config(coach.load_level_scale, args.levels, "等級換算表")
+        settings = _config(coach.load_all_settings, args.settings_dir, "教練設定")
+        if args.setting not in settings:
+            raise ValueError(f"找不到教練設定 {args.setting!r}，可用：{sorted(settings)}")
+        chosen = settings[args.setting]
+        if args.fake:
+            inputs = scenario.fake_inputs(root)
+            case = fake_case()
+            unavailable: tuple[str, ...] = ()
+            fixed: dict[str, str] = {}
+            missing: frozenset[tuple[str, str]] = frozenset()
+        else:
+            cases = {c.case_id: c for c in load_cases(args.cases)}
+            if args.case not in cases:
+                raise ValueError(f"{args.cases} 裡沒有案例 {args.case!r}，有：{sorted(cases)}")
+            case = cases[args.case]
+            rule = _config(eligibility.load_rule, args.eligibility, "資格規則")
+            loaded = load_real(
+                case, args.root, args.model_version, args.defense_version, args.a, rule, args.as_of
+            )
+            inputs, unavailable, fixed = loaded.inputs, loaded.unavailable, loaded.fixed
+            missing = loaded.defense_missing
+        sc = scenario.Scenario(
+            dict(chosen.level),
+            scale,
+            dict(chosen.min_starts),
+            unavailable=unavailable,
+            fixed=fixed,
+            absent=case.absent,
+        )
+        cmp = compare(scenario.run(inputs, sc), case)
+    except ValueError as e:  # HandoffError 也是 ValueError
+        print(f"錯誤：{e}", file=sys.stderr)
         return 2
-    chosen = settings[args.setting]
-    scale = coach.load_level_scale(root / "config/coach_levels.toml")
-    inputs = scenario.fake_inputs(root)
-    case = fake_case()
-    sc = scenario.Scenario(dict(chosen.level), scale, dict(chosen.min_starts), absent=case.absent)
-    print(comparison_text(compare(scenario.run(inputs, sc), case), inputs.names))
+    label = f"{chosen.setting_id}{'（範例，不是建議值）' if chosen.is_example else ''}"
+    if scale.is_example:
+        label += "；等級換算表為範例"
+    print(f"資料：{inputs.label}")
+    print(f"教練設定檔：{label}")
+    print(comparison_text(cmp, inputs.names, missing))
     return 0
 
 

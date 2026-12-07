@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from roster_ready import backtest, coach, scenario
+from roster_ready import backtest, coach, fake_data, handoff, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
@@ -213,3 +213,145 @@ def test_difference_mark_uses_player_id(inputs, scale, settings):
         ln for ln in backtest.comparison_text(cmp, names).splitlines() if ln.startswith("  2B")
     )
     assert line.endswith(" *")
+
+
+# --- 真實案例模式：讀案例檔與缺陣日的交接檔 ---
+
+
+def write_cases(path: Path, *cases: backtest.Case) -> Path:
+    rows = [
+        {
+            "case_id": c.case_id,
+            "team_id": c.team_id,
+            "absence_date": c.absence_date,
+            "absent": ";".join(c.absent),
+            "kind": c.kind,
+            "purpose": c.purpose,
+            "source": c.source,
+            "note": c.note,
+            **c.actual,
+        }
+        for c in cases
+    ]
+    pd.DataFrame(rows, columns=list(backtest.CASE_COLUMNS)).to_csv(path, index=False)
+    return path
+
+
+@pytest.fixture
+def real(tmp_path):
+    """假資料寫成交接檔，加一個案例檔；缺陣日＝假資料的截止日與名單日期。"""
+    src = handoff.write_fake(tmp_path)
+    case = dataclasses.replace(backtest.fake_case(), case_id="r1", source="測試案例")
+    hypo = dataclasses.replace(case, case_id="h1", kind="hypothetical")
+    cases = write_cases(tmp_path / "cases.csv", case, hypo)
+    return src, cases
+
+
+def real_args(src, cases, case_id="r1", extra=()):
+    return [
+        "--cases",
+        str(cases),
+        "--case",
+        case_id,
+        "--root",
+        str(src.root),
+        "--model-version",
+        src.model_version,
+        "--defense-version",
+        src.defense_version,
+        "--a",
+        str(fake_data.FAKE_PA_PER_GAME),
+        *extra,
+    ]
+
+
+def test_cli_real_case_reads_handoff_at_absence_date(real, capsys):
+    src, cases = real
+    assert backtest.main(real_args(src, cases)) == 0
+    out = capsys.readouterr().out
+    # 資料截止日＝缺陣日，名單日期預設也是缺陣日。
+    assert f"資料：FAKE1 名單 {src.as_of_date}（資料截止 {src.cutoff_date}，不含當日" in out
+    assert "案例 r1" in out and "實際調度來源：測試案例" in out
+    assert "一致性（加權）：7／9 個守位一致" in out
+    # 和假資料示範同一份名單，結果相同。
+    assert backtest.main(["--fake"]) == 0
+    fake = capsys.readouterr().out
+    assert out.split("案例 r1", 1)[1].split("限制：")[0].replace(
+        "實際調度來源：測試案例\n", ""
+    ) == (fake.split("案例 fake-ss", 1)[1].split("限制：")[0].replace("實際調度來源：假資料\n", ""))
+
+
+def test_cli_real_case_applies_roster_status(real, capsys):
+    src, cases = real
+    roster = pd.read_csv(src.roster, dtype=str, keep_default_na=False)
+    roster.loc[roster["player_id"] == "FK007", "status"] = "unavailable"
+    roster.to_csv(src.roster, index=False)
+    assert backtest.main(real_args(src, cases)) == 0
+    out = capsys.readouterr().out
+    # 名單上不可用的假工具人不會被建議。
+    assert "假工具人" not in out.split("一致性")[0].split("守位  實際")[1]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"case_id": "h1"}, "假設案例，不計入回測"),
+        ({"case_id": "nope"}, "沒有案例 'nope'"),
+        ({"model_version": "marcel-typo"}, "找不到交接檔"),
+        ({"setting": "nope"}, "找不到教練設定"),
+    ],
+)
+def test_cli_real_case_errors(real, capsys, change, message):
+    src, cases = real
+    args = real_args(src, cases, change.get("case_id", "r1"))
+    if "model_version" in change:
+        args[args.index("--model-version") + 1] = change["model_version"]
+    if "setting" in change:
+        args += ["--setting", change["setting"]]
+    assert backtest.main(args) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_cli_real_case_absent_must_be_available_on_roster(real, capsys):
+    src, cases = real
+    roster = pd.read_csv(src.roster, dtype=str, keep_default_na=False)
+    roster.loc[roster["player_id"] == "FK005", "status"] = "unavailable"
+    roster.to_csv(src.roster, index=False)
+    assert backtest.main(real_args(src, cases)) == 2
+    assert "名單請標為可上場" in capsys.readouterr().err
+    roster[roster["player_id"] != "FK005"].to_csv(src.roster, index=False)
+    assert backtest.main(real_args(src, cases)) == 2
+    assert "不在 2026-07-01 的名單上" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--cases", "x.csv", "--case", "r1"],  # 少了版本與 a
+        ["--fake", "--case", "r1"],  # 真實案例的選項不能配 --fake
+        ["--fake", "--as-of", "2026-07-01"],
+        [],  # 要選一種模式
+    ],
+)
+def test_cli_argument_errors(argv):
+    with pytest.raises(SystemExit) as e:
+        backtest.main(argv)
+    assert e.value.code == 2
+
+
+def test_proxied_defense_is_listed_for_weighted_positions(inputs, scale, settings):
+    case = backtest.fake_case()
+    cmp = run(inputs, scale, settings, case)
+    missing = frozenset({(case.actual["SS"], "SS"), (case.actual["DH"], "DH")})
+    text = backtest.comparison_text(cmp, inputs.names, missing)
+    assert f"以 0（同守位平均）代理：SS {inputs.names[case.actual['SS']]}" in text
+    assert "DH" not in text.split("代理：")[1].split("\n")[0]
+    # 權重 0 的守位不讀守備分數，不列。
+    s = settings["example_balanced"]
+    sc = scenario.Scenario(
+        {**s.level, "SS": "offense"}, scale, dict(s.min_starts), absent=case.absent
+    )
+    plain = backtest.comparison_text(
+        backtest.compare(scenario.run(inputs, sc), case), inputs.names, missing
+    )
+    assert "代理" not in plain
