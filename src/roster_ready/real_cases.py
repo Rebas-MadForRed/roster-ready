@@ -4,23 +4,27 @@
 只有球隊、缺陣球員姓名與傷停期間。這裡到 Rebas 逐場 JSON 找出：
 
 - 缺陣球員的 `player_id`：缺陣開始日前，該隊打擊成績表上同名的球員（必須剛好一位）。
-- 實際調度：缺陣開始日當天或之後，該隊第一場比賽的先發九席。C 到 RF 取自對手第一個打席的
+- 實際調度：傷停期間（開始日到結束日；沒有結束日就到該季最後一場）該隊每場的先發九席，
+  每個守位各取最常先發的人（人決定的口徑，PR #48）。每場的先發：C 到 RF 取自對手第一個打席的
   `fielderNames`（索引 1–8，見 docs/references/data-contract-2026-11-30.md），DH 是先發打序中
   不在守備陣容（含投手）裡的那一位。
 
 界線：
 
+- 各守位分開取，所以九人不一定在同一場一起先發過；案例來源照實寫明，不說成某一場的陣容。
+- 缺陣球員有出賽（打擊成績表上有他）的場次不算缺陣，排除並列出場數。
+- 同一守位次數並列時，取傷停期間最早先發的那位（固定順序，不另加偏好），並在報告標出。
+- 同一人在兩個守位都是最多時回報錯誤，不自行挑一個守位。
 - 還原不了就跳過並寫明原因，不猜：2023–2024 沒有 `fielderNames`，沒有逐打席守備陣容。
-- 缺陣球員出現在那場先發時，視為日期有誤，回報錯誤，不改用下一場。
-- `absence_date`（同時是資料截止日，不含當日）取傷停開始日，不取第一場比賽的日期，
-  所以傷停開始到第一場之間的比賽也不進訓練資料。
-- 只取第一場的先發；傷停期間其他場的調度（成員 C 表上的替補場次）不在這裡處理。
+- `absence_date`（同時是資料截止日，不含當日）取傷停開始日：模型只用這天以前的資料，
+  傷停期間的比賽只用來描述實際調度。
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,12 +81,15 @@ class Game:
 
 @dataclass(frozen=True)
 class Built:
-    """一個案例的結果：成功時有 `case` 與先發姓名；跳過時有 `skipped`。"""
+    """一個案例的結果：成功時有 `case`；跳過時有 `skipped`。"""
 
     listed: ListedCase
     case: backtest.Case | None = None
-    game: Game | None = None
-    names: Mapping[str, str] | None = None  # player_id → 姓名（該場先發與缺陣球員）
+    games: tuple[Game, ...] = ()  # 傷停期間、缺陣球員沒出賽的場次
+    excluded: tuple[Game, ...] = ()  # 傷停期間缺陣球員有出賽的場次
+    counts: Mapping[str, int] | None = None  # 守位 → 選中球員在該守位先發的場數
+    ties: tuple[str, ...] = ()  # 次數並列、依最早先發決定的守位
+    names: Mapping[str, str] | None = None  # player_id → 姓名
     skipped: str = ""
 
 
@@ -215,52 +222,97 @@ def starting_lineup(game: Game, side: str) -> dict[str, tuple[str, str]]:
     return lineup
 
 
+def _window(listed: ListedCase, games: Iterable[Game]) -> list[Game]:
+    """傷停期間該隊有打席紀錄的比賽；不跨到下一季。"""
+    return [
+        g
+        for g in games
+        if g.played_at.year == listed.season
+        and g.played_at.date() >= listed.absence_start
+        and (listed.absence_end is None or g.played_at.date() <= listed.absence_end)
+        and g.side(listed.team) is not None
+        and _played(g)
+    ]
+
+
+def _appeared(game: Game, side: str, pid: str) -> bool:
+    return any(row["playerId"] == pid for row in game.data[f"{side}BatterBox"])
+
+
 def build(listed: ListedCase, games: list[Game]) -> Built:
-    """一個案例：找缺陣球員 ID 和缺陣後第一場的先發。還原不了時回傳 `skipped`。"""
-    first = next(
-        (
-            g
-            for g in games
-            if g.played_at.date() >= listed.absence_start
-            and g.played_at.year == listed.season  # 不跨到下一季
-            and g.side(listed.team) is not None
-            and _played(g)
-        ),
-        None,
-    )
-    if first is None:
+    """一個案例：缺陣球員 ID，與傷停期間各守位最常先發的人。還原不了時回傳 `skipped`。"""
+    window = _window(listed, games)
+    if not window:
+        span = f"{listed.absence_start}–{listed.absence_end or '季末'}"
+        return Built(listed, skipped=f"傷停期間（{span}）{listed.team} 沒有比賽")
+    pid = absent_player_id(games, listed)
+    used = [g for g in window if not _appeared(g, g.side(listed.team), pid)]
+    excluded = tuple(g for g in window if g not in used)
+    if not used:
         return Built(
             listed,
-            skipped=f"{listed.absence_start} 之後 {listed.season} 季找不到 {listed.team} 的比賽",
+            excluded=excluded,
+            skipped=f"傷停期間 {len(excluded)} 場 {listed.absent_name} 都有出賽，請確認日期",
         )
-    if listed.absence_end is not None and first.played_at.date() > listed.absence_end:
-        return Built(listed, skipped=f"傷停期間 {listed.team} 沒有比賽（第一場 {first.game_id}）")
-    side = first.side(listed.team)
-    try:
-        lineup = starting_lineup(first, side)
-    except LookupError as e:
-        return Built(listed, skipped=f"{first.game_id} {e}，無法還原實際調度")
 
-    pid = absent_player_id(games, listed)
-    if pid in {p for p, _ in lineup.values()}:
-        raise CaseError(
-            f"{listed.case_id}：{listed.absent_name} 在缺陣後第一場 {first.game_id} 先發，"
-            "請確認傷停開始日"
-        )
-    names = {p: n for p, n in lineup.values()} | {pid: listed.absent_name}
+    counts = {pos: Counter() for pos in POSITIONS}
+    first_seen: dict[str, dict[str, int]] = {pos: {} for pos in POSITIONS}
+    names = {pid: listed.absent_name}
+    for i, g in enumerate(used):
+        try:
+            lineup = starting_lineup(g, g.side(listed.team))
+        except LookupError as e:
+            return Built(listed, skipped=f"{g.game_id} {e}，無法還原實際調度")
+        for pos, (p, name) in lineup.items():
+            counts[pos][p] += 1
+            first_seen[pos].setdefault(p, i)
+            names[p] = name
+
+    actual: dict[str, str] = {}
+    chosen_counts: dict[str, int] = {}
+    ties = []
+    for pos in POSITIONS:
+        top = max(counts[pos].values())
+        leaders = [p for p, n in counts[pos].items() if n == top]
+        leaders.sort(key=lambda p: first_seen[pos][p])  # 並列：傷停期間最早先發的
+        if len(leaders) > 1:
+            ties.append(pos)
+        actual[pos] = leaders[0]
+        chosen_counts[pos] = top
+    by_player: dict[str, list[str]] = {}
+    for pos, p in actual.items():
+        by_player.setdefault(p, []).append(pos)
+    dup = {names[p]: ps for p, ps in by_player.items() if len(ps) > 1}
+    if dup:
+        raise CaseError(f"{listed.case_id}：同一人是多個守位最常見的先發 {dup}，請人決定")
+
+    side = used[0].side(listed.team)
+    first, last = used[0], used[-1]
+    span = f"{first.game_id}（{first.played_at:%m-%d}）到 {last.game_id}（{last.played_at:%m-%d}）"
+    source = f"{SOURCE}：傷停期間 {len(used)} 場（{span}）各守位最常見的先發，不是單一場的陣容"
+    if excluded:
+        source += f"；{listed.absent_name} 有出賽的 {len(excluded)} 場已排除"
     note = f"缺陣守位 {'、'.join(listed.positions)}；{listed.note}" if listed.note else ""
     case = backtest.Case(
         case_id=listed.case_id,
-        team_id=_team_id(first, side),
+        team_id=_team_id(used[0], side),
         absence_date=listed.absence_start.isoformat(),
         absent=(pid,),
-        actual={pos: lineup[pos][0] for pos in POSITIONS},
+        actual=actual,
         kind="real",
         purpose=listed.purpose,
-        source=f"{SOURCE} {first.game_id}（{first.played_at:%Y-%m-%d}）先發",
+        source=source,
         note=note,
     )
-    return Built(listed, case=case, game=first, names=names)
+    return Built(
+        listed,
+        case=case,
+        games=tuple(used),
+        excluded=excluded,
+        counts=chosen_counts,
+        ties=tuple(ties),
+        names=names,
+    )
 
 
 def to_frame(cases: Iterable[backtest.Case]) -> pd.DataFrame:
@@ -289,12 +341,16 @@ def report_text(results: Iterable[Built]) -> str:
         if r.case is None:
             lines.append(f"{head}：跳過，{r.skipped}")
             continue
-        game = r.game
-        lines.append(f"{head}：缺陣日 {r.case.absence_date}，實際調度取 {game.game_id}")
+        n = len(r.games)
+        text = f"{head}：缺陣日 {r.case.absence_date}，傷停期間 {n} 場各守位最常見的先發"
+        if r.excluded:
+            text += f"（{lc.absent_name} 有出賽的 {len(r.excluded)} 場已排除）"
+        lines.append(text)
         for pos in POSITIONS:
             pid = r.case.actual[pos]
             mark = " ←" if pos in lc.positions else ""
-            lines.append(f"  {pos:<3} {r.names[pid]}{mark}")
+            tie = "，並列取最早先發" if pos in r.ties else ""
+            lines.append(f"  {pos:<3} {r.names[pid]} {r.counts[pos]}/{n}{tie}{mark}")
     return "\n".join(lines)
 
 

@@ -105,27 +105,82 @@ def with_absent(nine):
     return replace(nine, "SS", "X99", "缺陣")
 
 
-def test_build_takes_first_played_game_on_or_after_start(tmp_path):
+def nine_ids(nine):
+    return {pos: pid for pid, _, pos in nine}
+
+
+SS_SUB = replace(HOME_NINE, "SS", "H10", "十號")
+
+
+def test_build_takes_most_common_starter_per_position(tmp_path):
     games = write_games(
         tmp_path,
         [
-            game(1, "2025-05-08", with_absent(HOME_NINE)),
+            game(1, "2025-05-08", with_absent(HOME_NINE)),  # 傷停前
             game(2, "2025-05-10", HOME_NINE, played=False),  # 延賽
-            game(3, "2025-05-11", HOME_NINE, subs=[(4, "H10", "代打")]),
-            game(4, "2025-05-12", with_absent(HOME_NINE)),
+            game(3, "2025-05-11", SS_SUB),
+            game(4, "2025-05-12", HOME_NINE, subs=[(4, "H11", "代打")]),
+            game(5, "2025-05-13", with_absent(HOME_NINE)),  # 缺陣球員出賽：排除
+            game(6, "2025-05-14", HOME_NINE),
         ],
     )
     built = real_cases.build(listed(), games)
-    assert built.game.game_id == "CPBL-2025-G3"
+    assert [g.game_id for g in built.games] == ["CPBL-2025-G3", "CPBL-2025-G4", "CPBL-2025-G6"]
+    assert [g.game_id for g in built.excluded] == ["CPBL-2025-G5"]
     case = built.case
     assert case.team_id == "HID"
     assert case.absence_date == "2025-05-10"  # 傷停開始日，不是第一場日期
     assert case.absent == ("X99",)
-    assert dict(case.actual) == {pos: pid for pid, _, pos in HOME_NINE}
+    assert dict(case.actual) == nine_ids(HOME_NINE)  # SS：二號 2 場，十號 1 場
+    assert built.counts["SS"] == 2
+    assert built.counts["C"] == 3
+    assert built.ties == ()
     assert case.kind == "real"
-    assert "CPBL-2025-G3（2025-05-11）先發" in case.source
+    assert "傷停期間 3 場" in case.source
+    assert "不是單一場的陣容" in case.source
+    assert "有出賽的 1 場已排除" in case.source
     assert case.note.startswith("缺陣守位 SS；")
     assert built.names["X99"] == "缺陣"
+    text = real_cases.report_text([built])
+    assert "SS  二號 2/3 ←" in text
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"), [((HOME_NINE, SS_SUB), "H02"), ((SS_SUB, HOME_NINE), "H10")]
+)
+def test_tie_goes_to_earliest_starter(tmp_path, order, expected):
+    first, second = order
+    games = write_games(
+        tmp_path,
+        [
+            game(1, "2025-05-08", with_absent(HOME_NINE)),
+            game(2, "2025-05-11", first),
+            game(3, "2025-05-12", second),
+        ],
+    )
+    built = real_cases.build(listed(), games)
+    assert built.case.actual["SS"] == expected
+    assert built.ties == ("SS",)
+    assert "並列取最早先發" in real_cases.report_text([built])
+
+
+def test_same_player_leading_two_positions_is_an_error(tmp_path):
+    def moved(ss_pid, ss_name, second_base):
+        nine = replace(HOME_NINE, "SS", ss_pid, ss_name)
+        return replace(nine, "2B", *second_base)
+
+    games = write_games(
+        tmp_path,
+        [
+            game(1, "2025-05-08", with_absent(HOME_NINE)),
+            game(2, "2025-05-11", HOME_NINE),  # SS 二號、2B 九號
+            game(3, "2025-05-12", moved("H11", "十一號", ("H02", "二號"))),
+            game(4, "2025-05-13", moved("H02", "二號", ("H12", "十二號"))),
+            game(5, "2025-05-14", moved("H13", "十三號", ("H02", "二號"))),
+        ],
+    )
+    with pytest.raises(real_cases.CaseError, match="同一人是多個守位最常見的先發"):
+        real_cases.build(listed(), games)
 
 
 def test_build_works_for_away_team(tmp_path):
@@ -146,7 +201,7 @@ def test_build_works_for_away_team(tmp_path):
     # 這支隊伍在這裡是客隊：先發取 awayBatterBox，守備取 homePAList
     built = real_cases.build(listed(), games)
     assert built.case.team_id == "AID"
-    assert dict(built.case.actual) == {pos: pid for pid, _, pos in HOME_NINE}
+    assert dict(built.case.actual) == nine_ids(HOME_NINE)
 
 
 def test_skips_when_season_has_no_fielders(tmp_path):
@@ -179,10 +234,10 @@ def test_does_not_cross_into_next_season(tmp_path):
     )
     built = real_cases.build(listed(), games)
     assert built.case is None
-    assert "2025 季找不到" in built.skipped
+    assert "2025-05-10–季末" in built.skipped
 
 
-def test_absent_player_in_first_game_is_an_error(tmp_path):
+def test_skips_when_absent_player_played_every_game(tmp_path):
     games = write_games(
         tmp_path,
         [
@@ -190,8 +245,9 @@ def test_absent_player_in_first_game_is_an_error(tmp_path):
             game(2, "2025-05-11", with_absent(HOME_NINE)),
         ],
     )
-    with pytest.raises(real_cases.CaseError, match="請確認傷停開始日"):
-        real_cases.build(listed(), games)
+    built = real_cases.build(listed(), games)
+    assert built.case is None
+    assert "都有出賽，請確認日期" in built.skipped
 
 
 def test_absent_name_must_match_one_player_before_start(tmp_path):
