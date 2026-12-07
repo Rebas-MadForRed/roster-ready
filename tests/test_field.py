@@ -92,6 +92,21 @@ def test_field_marks_fixed_starter_and_unavailable(report):
     assert charts.field_data(base, base, report.names)["pins"].empty
 
 
+def test_field_pills_on_the_same_row_do_not_overlap(report):
+    """Codex #47：球場圖縮成 520 寬後，SS「假外部工具人」和 2B「假內野替補」的膠囊重疊。
+
+    九個守位都放六字名字，任兩個高度重疊的膠囊（含點選區）左右也不能相交。
+    """
+    base = report.healthy.weighted.best.assignment
+    long_names = {pid: "六個字的名字" for pid in base.values()}
+    pills = charts.field_data(base, base, long_names)["pills"]
+    rows = list(pills.itertuples())
+    for i, a in enumerate(rows):
+        for b in rows[i + 1 :]:
+            if a.y1 < b.y2 and b.y1 < a.y2:
+                assert a.x2 <= b.x1 or b.x2 <= a.x1, (a.position, b.position)
+
+
 def test_field_pill_fits_long_name(report):
     base = report.healthy.weighted.best.assignment
     data = charts.field_data(base, base, {**report.names, base["DH"]: "很長很長的名字六字"})

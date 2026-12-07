@@ -403,6 +403,13 @@ def test_app_outage_shows_the_last_change():
     # 只切換翻轉守位（不改設定）時，說明沿用上一次的調整
     at.selectbox(key="flip_pos").set_value("2B").run()
     assert any("SS 重打擊 → 平衡" in m.value for m in at.markdown)
+    # 兩名捕手都缺陣（排不滿）不畫說明欄；恢復後說明比較的是排不滿那一次
+    at.multiselect(key="absent").set_value(["FK001", "FK002"]).run()
+    assert not at.exception and not any("改了什麼" in m.value for m in at.markdown)
+    at.multiselect(key="absent").set_value(["FK005"]).run()
+    note = next(m.value for m in at.markdown if "改了什麼" in m.value)
+    assert "原本九席排不滿，現在排得出推薦先發" in note
+    assert "排不滿時沒有缺陣代價" in note
 
 
 def test_app_roster_field_only_after_roster_changes():

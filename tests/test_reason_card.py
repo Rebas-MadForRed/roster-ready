@@ -270,6 +270,7 @@ def test_reason_text_total_tie(inputs, scale, settings):
     tie = dataclasses.replace(ss.alternative, batting_gap=-0.02, preference_gap=0.02)
     text = reason_card.reason_text(dataclasses.replace(ss, alternative=tie), inputs.names)
     assert "兩套同分" in text and "所以推他" not in text
+    assert "τ" not in text and "同分容差" in text
     zero = dataclasses.replace(ss.alternative, batting_gap=0.0, preference_gap=0.0)
     text = reason_card.reason_text(dataclasses.replace(ss, alternative=zero), inputs.names)
     assert "都相同" in text and "所以推他" not in text
