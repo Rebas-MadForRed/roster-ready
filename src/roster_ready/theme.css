@@ -353,6 +353,11 @@ h3 {
   letter-spacing: -0.015em;
   margin: 0;
 }
+/* Streamlit 的 markdown 容器預設 margin-bottom -1rem（抵銷段落下距）；這裡段落沒有下距，
+   不歸零的話文字會吃掉卡片底部 1rem，上下留白不對稱。 */
+.st-key-verdict [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0;
+}
 [class*="st-key-why_"] {
   background: var(--rr-card);
   border-radius: 18px;
