@@ -250,6 +250,37 @@ def test_app_reinforcement_tab_ranks_and_tags(inputs, scale):
     assert any("假二軍游擊 先發守 SS" in s.value for s in at.success)
 
 
+def test_app_candidate_picker_shows_assumption_tags(inputs):
+    """候選人多選本身就標出「假設」，不必等到比較表才看到。和比較表用同一套標籤。"""
+    at = app().run()
+    options = at.multiselect(key="candidates").options
+    table = rf.validate_candidates(inputs.candidates)
+    for _, row in table.iterrows():
+        positions_assumed, value_assumed = rf.assumption_flags(inputs, row)
+        label = next(o for o in options if f"（{row['candidate_id']}）" in o)
+        assert ("守位假設" in label) == positions_assumed
+        assert ("能力假設" in label) == value_assumed
+    assert any("〔守位假設、能力假設〕" in o for o in options)
+    assert any(o == "假二軍游擊（FK101）" for o in options)
+
+
+def test_app_star_is_explained_above_the_table():
+    """★ 依加權配置分數，不一定是進攻回升最多：說明放在表格上方，畫面不出現程式變數名。"""
+    at = app().run()
+    captions = [c.value for c in at.caption]
+    assert any("★ 是配置分數最高的選項" in c and "不一定是進攻回升最多" in c for c in captions)
+    assert not any("value_per_pa" in c for c in captions)
+
+
+def test_assumption_flags_match_the_comparison(inputs, scale):
+    result = rf.compare(inputs, setting("example_balanced", scale), inputs.candidates)
+    table = rf.validate_candidates(inputs.candidates).set_index("candidate_id", drop=False)
+    for opt in result.options:
+        c = opt.candidate
+        flags = rf.assumption_flags(inputs, table.loc[c.candidate_id])
+        assert flags == (c.positions_assumed, c.value_assumed)
+
+
 def test_app_detail_explains_a_bench_candidate():
     at = app().run()
     at.selectbox(key="example").select("example_offense").run()

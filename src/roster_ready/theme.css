@@ -367,6 +367,23 @@ h3 {
 .st-key-verdict [data-testid="stMarkdownContainer"] {
   margin-bottom: 0;
 }
+/* 缺陣測試頁指標卡上方的一句話代價：同一種卡片，字小一級，不搶指標卡的版面。 */
+.st-key-outage_cost {
+  background: var(--rr-card);
+  border-radius: 18px;
+  box-shadow: var(--rr-shadow-hairline);
+  padding: 1.1rem 1.5rem;
+}
+.st-key-outage_cost p {
+  font-family: var(--rr-font-display);
+  font-size: 1.25rem;
+  line-height: 1.42;
+  font-weight: 500;
+  margin: 0;
+}
+.st-key-outage_cost [data-testid="stMarkdownContainer"] {
+  margin-bottom: 0;
+}
 [class*="st-key-why_"] {
   background: var(--rr-card);
   border-radius: 18px;

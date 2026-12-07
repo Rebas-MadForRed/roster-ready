@@ -19,3 +19,7 @@ showSidebarBorder = false
 [theme.sidebar]
 backgroundColor = "#ededf0"
 secondaryBackgroundColor = "#ffffff"
+
+[client]
+# 現場投影時不顯示右上角 Streamlit 的 Deploy 與開發者選單。
+toolbarMode = "minimal"

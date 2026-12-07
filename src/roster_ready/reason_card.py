@@ -280,11 +280,7 @@ def headline(expl: Explanation, names: Mapping[str, str]) -> str:
         return f"{who or '目前名單'}缺陣後九席排不滿，沒有推薦先發。"
     if not sc.absent:
         return "沒有選缺陣球員，以下說明健康基準的推薦。"
-    cost = expl.report.cost(weighted=True)
-    tail = (
-        f"{_batting_change(cost['batting_loss'])}（只計進攻）；守備偏好分 "
-        f"{signed(cost['preference_outage'] - cost['preference_healthy'])} 另列。"
-    )
+    tail = cost_text(expl.report.cost(weighted=True))
     changed = expl.changed
     if not changed:
         return f"{who}缺陣後陣容不變。" + tail
@@ -294,6 +290,14 @@ def headline(expl: Explanation, names: Mapping[str, str]) -> str:
     lead = f"{who}缺陣後，九個守位有 {len(changed)} 個換人（{where}）"
     lead += "：" + "、".join(parts) + "。" if parts else "。"
     return lead + tail
+
+
+def cost_text(cost: Mapping[str, float]) -> str:
+    """缺陣代價一句話（markdown）：進攻差距和守備偏好分變化分開列，不相加。"""
+    return (
+        f"{_batting_change(cost['batting_loss'])}（只計進攻）；守備偏好分 "
+        f"{signed(cost['preference_outage'] - cost['preference_healthy'])} 另列。"
+    )
 
 
 def _batting_change(loss: float) -> str:
