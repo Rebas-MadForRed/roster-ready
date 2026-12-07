@@ -114,6 +114,23 @@ def test_export_attribution(inputs, scale):
     assert real["note"] is None
 
 
+def test_export_case_kind(inputs, scale):
+    # #11：假設的缺陣情境要在匯出資料標明；預設假設，假資料不能標成真實案例。
+    sc = scenario.Scenario(levels("example_balanced"), scale, absent=("FK002", "FK005"))
+    fake_report = scenario.run(inputs, sc)
+    payload = json.loads(outage_export.export_json(fake_report))
+    assert payload["assumptions"]["case_kind"] == "hypothetical"
+    with pytest.raises(ValueError, match="假資料"):
+        outage_export.export_json(fake_report, "real")
+    with pytest.raises(ValueError, match="case_kind"):
+        outage_export.export_json(fake_report, "guess")
+
+    real_report = scenario.run(dataclasses.replace(inputs, is_fake=False), sc)
+    for kind in outage_export.CASE_KINDS:
+        payload = json.loads(outage_export.export_json(real_report, kind))
+        assert payload["assumptions"]["case_kind"] == kind
+
+
 def test_unknown_players_are_rejected(inputs, scale):
     with pytest.raises(ValueError, match="缺陣"):
         scenario.run(inputs, scenario.Scenario(levels("example_offense"), scale, absent=("X",)))
@@ -150,6 +167,7 @@ def test_double_absence_download(inputs, scale):
         assert payload["data"]["synthetic"] is True
         assert payload["data"]["source"] is None and payload["data"]["license"] is None
         assert payload["assumptions"]["absent"] == list(absent)
+        assert payload["assumptions"]["case_kind"] == "hypothetical"
         assert payload["assumptions"]["position_weights"] == sc.weights
         assert payload["healthy"]["weighted"]["feasible"]
         result = payload["outage"]["weighted"]
@@ -162,6 +180,45 @@ def test_double_absence_download(inputs, scale):
             assert any(shortage["positions"] == ["C"] for shortage in result["shortages"])
             assert "lineup" not in result
             assert payload["cost"]["weighted"] is None
+
+
+def test_app_labels_fake_data_and_hypothetical_case():
+    at = app().run()
+    assert not at.exception
+    sidebar = " ".join(c.value for c in at.sidebar.caption)
+    assert "合成示範資料" in sidebar and "ODC-By" not in sidebar
+    kind = at.segmented_control(key="case_kind")
+    assert kind.value == "hypothetical" and kind.proto.disabled
+    assert any(c.value.startswith("假設情境") for c in at.caption)
+    assert any("**情境**：假設情境" in m.value for m in at.markdown)
+
+
+def test_app_real_data_can_mark_real_case(monkeypatch):
+    # 真實資料時才能選「真實缺陣案例」；側欄改標 Rebas Open Data 與授權。
+    import streamlit as st
+
+    fake = scenario.fake_inputs
+
+    def real_inputs(*args, **kwargs):
+        return dataclasses.replace(fake(*args, **kwargs), is_fake=False)
+
+    monkeypatch.setattr(scenario, "fake_inputs", real_inputs)
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    try:
+        at = app().run()
+        assert not at.exception
+        sidebar = " ".join(c.value for c in at.sidebar.caption)
+        assert outage_export.REBAS_SOURCE["attribution"] in sidebar
+        kind = at.segmented_control(key="case_kind")
+        assert kind.value == "hypothetical" and not kind.proto.disabled
+        kind.set_value("real").run()
+        assert not at.exception
+        assert any(c.value.startswith("真實缺陣案例") for c in at.caption)
+        assert any("**情境**：真實缺陣案例" in m.value for m in at.markdown)
+    finally:
+        st.cache_data.clear()
+        st.cache_resource.clear()
 
 
 def test_app_switching_example_updates_levels_and_gate():
