@@ -335,7 +335,10 @@ def test_cli_real_case_absent_must_be_available_on_roster(real, capsys):
         ["--fake", "--case", "r1"],  # 真實案例的選項不能配 --fake
         ["--fake", "--a", "4.2"],
         # 名單日期固定是缺陣日：晚於缺陣日會用到之後的名單異動（Codex 審查）。
-        ["--cases", "x.csv", "--case", "r1", "--as-of", "2026-08-01"],
+        [
+            *["--cases", "x.csv", "--case", "r1", "--model-version", "m"],
+            *["--defense-version", "d", "--a", "4.2", "--as-of", "2026-08-01"],
+        ],
         [],  # 要選一種模式
     ],
 )
@@ -361,3 +364,44 @@ def test_proxied_defense_is_listed_for_weighted_positions(inputs, scale, setting
         backtest.compare(scenario.run(inputs, sc), case), inputs.names, missing
     )
     assert "代理" not in plain
+
+
+def write_overrides(src, *rows):
+    columns = ["player_id", "position", "action", "reason", "decided_by", "decided_on"]
+    pd.DataFrame(list(rows), columns=columns).to_csv(src.overrides, index=False)
+
+
+def ss_row(out: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith("  SS "))
+
+
+def test_cli_real_case_uses_only_overrides_decided_before_absence(real, capsys):
+    # Codex 審查：共用覆寫檔可能有缺陣日之後才做的判斷，回測不能套用。
+    src, cases = real
+    assert backtest.main(real_args(src, cases)) == 0
+    base = capsys.readouterr().out
+    assert "假工具人" in ss_row(base)
+
+    before = ("FK007", "SS", "remove", "測試", "Yoyo", "2026-06-30")
+    write_overrides(src, before)
+    assert backtest.main(real_args(src, cases)) == 0
+    out = capsys.readouterr().out
+    assert "假工具人" not in ss_row(out) and "未套用的人工覆寫" not in out
+
+    on_day = ("FK007", "SS", "remove", "測試", "Yoyo", "2026-07-01")
+    write_overrides(src, on_day)
+    assert backtest.main(real_args(src, cases)) == 0
+    out = capsys.readouterr().out
+    assert "未套用的人工覆寫（缺陣日當天或之後才決定）：FK007 SS remove（2026-07-01）" in out
+    assert ss_row(out) == ss_row(base)
+
+
+def test_cli_real_case_override_without_date(real, capsys):
+    src, cases = real
+    write_overrides(src, ("FK007", "SS", "remove", "測試", "Yoyo", ""))
+    assert backtest.main(real_args(src, cases)) == 2
+    assert "沒有 decided_on" in capsys.readouterr().err
+    # 不在名單上的球員不影響這次回測，沒有日期也不擋。
+    write_overrides(src, ("FK999", "SS", "add", "測試", "Yoyo", ""))
+    assert backtest.main(real_args(src, cases)) == 0
+    assert "未套用" not in capsys.readouterr().out

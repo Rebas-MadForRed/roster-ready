@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 from collections.abc import Mapping
@@ -353,6 +354,42 @@ def _config(loader, path: Path, what: str):
         raise ValueError(f"讀不了{what} {path}：{type(e).__name__}: {e}") from e
 
 
+@dataclass(frozen=True)
+class RealInputs:
+    """真實案例在缺陣日的輸入。`skipped_overrides`：缺陣日當天或之後才決定、沒有套用的人工覆寫。"""
+
+    loaded: handoff.Handoff
+    skipped_overrides: tuple[str, ...] = ()
+
+
+def _overrides_before(
+    overrides: pd.DataFrame | None, roster: set[str], cutoff: dt.date, case_id: str
+) -> tuple[pd.DataFrame | None, tuple[str, ...]]:
+    """只留缺陣日前決定的人工覆寫。名單球員的覆寫沒寫決定日期時無法判斷，報錯。"""
+    if overrides is None or overrides.empty:
+        return overrides, ()
+    relevant = overrides["player_id"].isin(roster)
+    dates, bad = [], []
+    for row in overrides.itertuples():
+        try:
+            dates.append(dt.date.fromisoformat(row.decided_on))
+        except ValueError:
+            dates.append(None)
+            if row.player_id in roster:
+                bad.append(f"{row.player_id} {row.position}")
+    if bad:
+        raise ValueError(
+            f"{case_id}：人工覆寫 {bad} 沒有 decided_on（YYYY-MM-DD），"
+            "回測無法判斷是不是缺陣日前的決定"
+        )
+    before = pd.Series([d is not None and d < cutoff for d in dates], index=overrides.index)
+    skipped = overrides[relevant & ~before]
+    notes = tuple(
+        f"{r.player_id} {r.position} {r.action}（{r.decided_on}）" for r in skipped.itertuples()
+    )
+    return overrides[before].reset_index(drop=True), notes
+
+
 def load_real(
     case: Case,
     root: Path,
@@ -360,12 +397,13 @@ def load_real(
     defense_version: str,
     a: float,
     rule: eligibility.EligibilityRule,
-) -> handoff.Handoff:
+) -> RealInputs:
     """讀真實案例在缺陣日的交接檔。
 
     資料截止日就是缺陣日（不含當日），所以模型只用缺陣前的資料。名單日期也固定是缺陣日：
     交接檢查要求名單日期不早於截止日，而晚於缺陣日的名單會帶進之後的異動（時間洩漏）。
     那天的名單裡缺陣球員還在、標為可上場，缺陣由案例決定；名單上其他不可用的人照名單套用。
+    人工覆寫檔是共用的，只套用 `decided_on` 早於缺陣日的覆寫，其餘列在報告上。
     """
     if case.kind != "real":
         raise ValueError(f"{case.case_id} 是假設案例，不計入回測")
@@ -378,7 +416,8 @@ def load_real(
         defense_version,
     )
     loaded = handoff.load(source, a, rule)
-    outside = sorted(set(case.absent) - set(loaded.inputs.roster))
+    roster = set(loaded.inputs.roster)
+    outside = sorted(set(case.absent) - roster)
     if outside:
         raise ValueError(f"{case.case_id}：缺陣球員 {outside} 不在 {source.as_of_date} 的名單上")
     clash = sorted(set(case.absent) & set(loaded.unavailable))
@@ -387,7 +426,14 @@ def load_real(
             f"{case.case_id}：缺陣球員 {clash} 已在名單標為不可用，健康基準也不會排他；"
             "名單請標為可上場，缺陣由案例決定"
         )
-    return loaded
+    kept, skipped = _overrides_before(
+        loaded.inputs.overrides,
+        roster,
+        dt.date.fromisoformat(case.absence_date),
+        case.case_id,
+    )
+    inputs = dataclasses.replace(loaded.inputs, overrides=kept)
+    return RealInputs(dataclasses.replace(loaded, inputs=inputs), skipped)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -422,13 +468,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--eligibility", type=Path, default=root / "config/eligibility.toml")
     args = parser.parse_args(argv)
 
-    real = ("case", "model_version", "defense_version", "a")
+    real_options = ("case", "model_version", "defense_version", "a")
     if args.cases is not None:
-        lacking = [f"--{n.replace('_', '-')}" for n in real if getattr(args, n) is None]
+        lacking = [f"--{n.replace('_', '-')}" for n in real_options if getattr(args, n) is None]
         if lacking:
             parser.error(f"真實案例需要 {' '.join(lacking)}")
     else:
-        given = [f"--{n.replace('_', '-')}" for n in real if getattr(args, n) is not None]
+        given = [f"--{n.replace('_', '-')}" for n in real_options if getattr(args, n) is not None]
         if given:
             parser.error(f"{' '.join(given)} 只用在 --cases（真實案例）")
 
@@ -444,15 +490,17 @@ def main(argv: list[str] | None = None) -> int:
             unavailable: tuple[str, ...] = ()
             fixed: dict[str, str] = {}
             missing: frozenset[tuple[str, str]] = frozenset()
+            skipped: tuple[str, ...] = ()
         else:
             cases = {c.case_id: c for c in _config(load_cases, args.cases, "案例檔")}
             if args.case not in cases:
                 raise ValueError(f"{args.cases} 裡沒有案例 {args.case!r}，有：{sorted(cases)}")
             case = cases[args.case]
             rule = _config(eligibility.load_rule, args.eligibility, "資格規則")
-            loaded = load_real(
+            real = load_real(
                 case, args.root, args.model_version, args.defense_version, args.a, rule
             )
+            loaded, skipped = real.loaded, real.skipped_overrides
             inputs, unavailable, fixed = loaded.inputs, loaded.unavailable, loaded.fixed
             missing = loaded.defense_missing
         sc = scenario.Scenario(
@@ -472,6 +520,8 @@ def main(argv: list[str] | None = None) -> int:
         label += "；等級換算表為範例"
     print(f"資料：{inputs.label}")
     print(f"教練設定檔：{label}")
+    if skipped:
+        print(f"未套用的人工覆寫（缺陣日當天或之後才決定）：{'、'.join(skipped)}")
     print(comparison_text(cmp, inputs.names, missing))
     return 0
 
