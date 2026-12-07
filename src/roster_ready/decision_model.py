@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 from datetime import date
+from math import isclose
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,7 @@ def counts(value, shape):
     return a
 
 
-def project(snapshot, draws=1200, seed=17):
+def project(snapshot, draws=1200, seed=17, *, explain=False):
     if type(draws) is not int or draws < 20:
         raise ValueError("At least 20 uncertainty draws are required")
     cutoff = date.fromisoformat(snapshot["as_of"])
@@ -119,10 +120,13 @@ def project(snapshot, draws=1200, seed=17):
             batting_interval90_per_600=(np.quantile(batting[p["id"]], [0.05, 0.95]) * 600).tolist(),
             defense={},
         )
+        if explain:
+            evidence[p["id"]]["batting_event_runs_per_pa"] = ((mean[i] - league) * values).tolist()
         for pos in snapshot["positions"]:
             if pos not in p["eligible"]:
                 continue
             total, exposure, raw_exposure = 0.0, 0.0, 0.0
+            components = None
             for row in p["fielding"].get(pos, []):
                 through = date.fromisoformat(row["through"])
                 if through >= cutoff or row.get("metric") != "FRV":
@@ -134,6 +138,28 @@ def project(snapshot, draws=1200, seed=17):
                 total += weight * run
                 exposure += weight * inn
                 raw_exposure += inn
+                if explain and pos != "DH" and weight and inn:
+                    supplied = {}
+                    if "components" in row:
+                        supplied = row["components"]
+                        if not isinstance(supplied, dict) or any(
+                            not isinstance(name, str) or not name.strip() for name in supplied
+                        ):
+                            raise ValueError("Fielding components require nonempty stat names")
+                        supplied = {name: finite(value) for name, value in supplied.items()}
+                        if not isclose(sum(supplied.values()), run, rel_tol=0, abs_tol=1e-6):
+                            raise ValueError(
+                                f"Fielding components must sum to FRV: {p['id']} at {pos}"
+                            )
+                    if components is None:
+                        components = {name: weight * value for name, value in supplied.items()}
+                    else:
+                        # A missing measurement must never count as a zero-run observation.
+                        components = {
+                            name: value + weight * supplied[name]
+                            for name, value in components.items()
+                            if name in supplied
+                        }
             # Normal rate prior: SD=10 runs/1000 innings, prior exposure=400.
             # Both are sensitivity assumptions pending position-specific calibration.
             mean_def = total / (defense_prior + exposure) if pos != "DH" else 0.0
@@ -153,6 +179,10 @@ def project(snapshot, draws=1200, seed=17):
                 if exposure
                 else "prior_only",
             )
+            if components:
+                evidence[p["id"]]["defense"][pos]["component_runs_per_inning"] = {
+                    name: value / (defense_prior + exposure) for name, value in components.items()
+                }
     return dict(batting=batting, fielding=fielding, evidence=evidence, diagnostics=diagnostics)
 
 
@@ -352,6 +382,19 @@ def compare(plan, reference):
     )
 
 
+def first_game_alternatives(snapshot, scenario, projection, best):
+    for pos in snapshot["positions"]:
+        for player in snapshot["players"]:
+            pid = player["id"]
+            if pos not in player["eligible"] or best["schedule"][0]["lineup"][pos] == pid:
+                continue
+            try:
+                plan = optimize(snapshot, scenario, projection, force_first={pos: pid})
+            except InfeasiblePlan:
+                continue
+            yield pos, pid, plan
+
+
 def simulate(snapshot, scenario, draws=1200, seed=17, projection=None):
     validate_scenario(snapshot, scenario)
     if projection is None:
@@ -365,22 +408,10 @@ def simulate(snapshot, scenario, draws=1200, seed=17, projection=None):
     best = optimize(snapshot, scenario, projection)
     reference = optimize(snapshot, scenario, projection, baseline=True)
     difference = compare(best, reference)
-    alternatives = []
-    for pos in snapshot["positions"]:
-        for p in snapshot["players"]:
-            if pos not in p["eligible"] or best["schedule"][0]["lineup"][pos] == p["id"]:
-                continue
-            try:
-                plan = optimize(snapshot, scenario, projection, force_first={pos: p["id"]})
-            except InfeasiblePlan:
-                continue
-            alternatives.append(
-                dict(
-                    first_game_position=pos,
-                    player=p["id"],
-                    difference_from_best=compare(plan, best),
-                )
-            )
+    alternatives = [
+        dict(first_game_position=pos, player=pid, difference_from_best=compare(plan, best))
+        for pos, pid, plan in first_game_alternatives(snapshot, scenario, projection, best)
+    ]
     selected = {
         (pid, pos)
         for plan in (best, reference)

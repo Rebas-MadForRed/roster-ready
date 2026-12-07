@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from datetime import UTC, date, datetime, timedelta
+from math import isclose
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -16,6 +17,16 @@ from roster_ready.customize.settings import eligible_positions, load_settings, r
 
 MLB = "https://statsapi.mlb.com/api/v1/"
 POSITIONS = {"C": 2, "1B": 3, "2B": 4, "3B": 5, "SS": 6, "LF": 7, "CF": 8, "RF": 9}
+FRV_COMPONENTS = {
+    "range_runs": "Range",
+    "arm_runs": "Throwing",
+    "dp_runs": "Double Plays",
+    "fielding_runs_prevented_on_rec1b": "First Base Receiving",
+    "framing_runs": "Framing",
+    "throwing_runs": "Catcher Throwing",
+    "blocking_runs": "Blocking",
+    "abs_runs": "ABS Challenges",
+}
 
 
 class PublicData:
@@ -97,14 +108,14 @@ def season(client, year):
     return rows
 
 
-def frv_rows(body, pos):
+def frv_rows(body, pos, *, include_components=False):
     """Read position-filtered Savant FRV; outs are exposure, never OAA.
 
     Current CSVs use id and outs_<position>. Missing FRV remains missing, while
     usable players in the same response are retained. A filtered total must
     describe exactly the requested position before its runs can be used.
     """
-    rows = list(csv.DictReader(io.StringIO(body)))
+    rows = list(csv.DictReader(io.StringIO(body.lstrip("\ufeff"))))
     exposure_key = f"outs_{POSITIONS[pos]}"
     required = {"id", "total_runs", "outs_total", exposure_key}
     if not rows or not required <= set(rows[0]):
@@ -135,10 +146,24 @@ def frv_rows(body, pos):
             skipped.append(f"{pid}: {exc}")
             continue
         indexed[pid] = dict(runs=runs, innings=position / 3)
+        if include_components and position:
+            try:
+                components = {
+                    name: float(row[column])
+                    for column, name in FRV_COMPONENTS.items()
+                    if row.get(column)
+                }
+                if not isclose(sum(components.values()), runs, rel_tol=0, abs_tol=1e-6):
+                    raise ValueError("components do not sum to FRV")
+            except ValueError as exc:
+                skipped.append(f"{pid}: stat names unavailable ({exc})")
+            else:
+                if components:
+                    indexed[pid]["components"] = components
     return indexed, skipped
 
 
-def build_snapshot(client, team, as_of, end, positions, settings=None):
+def build_snapshot(client, team, as_of, end, positions, settings=None, *, include_components=False):
     settings = resolve_settings(settings)
     cutoff, finish = date.fromisoformat(as_of), date.fromisoformat(end)
     if finish < cutoff or cutoff > date.today():
@@ -235,21 +260,17 @@ def build_snapshot(client, team, as_of, end, positions, settings=None):
                 )
             )
             try:
-                indexed, skipped = frv_rows(client.get(url), pos)
+                indexed, skipped = frv_rows(
+                    client.get(url), pos, include_components=include_components
+                )
                 if skipped:
                     warnings.append(
                         f"{pos} {y} FRV skipped {len(skipped)} unusable rows: " + "; ".join(skipped)
                     )
                 for p in players:
                     if p["id"] in indexed:
-                        r = indexed[p["id"]]
                         p["fielding"].setdefault(pos, []).append(
-                            dict(
-                                through=f"{y}-12-31",
-                                runs=r["runs"],
-                                innings=r["innings"],
-                                metric="FRV",
-                            )
+                            dict(through=f"{y}-12-31", metric="FRV", **indexed[p["id"]])
                         )
             except (OSError, ValueError) as exc:
                 warnings.append(f"{pos} {y} FRV unavailable: {exc}")
@@ -307,6 +328,7 @@ if __name__ == "__main__":
     parser.add_argument("--cache", default="data/customize/cache")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--settings", type=Path, help="User-edited customize TOML settings")
+    parser.add_argument("--include-components", action="store_true")
     parser.add_argument("--output", default="data/customize/generated/mlb_snapshot.json")
     args = parser.parse_args()
     result = build_snapshot(
@@ -316,6 +338,7 @@ if __name__ == "__main__":
         args.end,
         args.positions,
         load_settings(args.settings),
+        include_components=args.include_components,
     )
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)

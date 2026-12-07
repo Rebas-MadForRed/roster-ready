@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from roster_ready.customize.explain_positions import explain_positions
 from roster_ready.customize.mlb_data import events, frv_rows, innings
 from roster_ready.decision_model import (
     InfeasiblePlan,
@@ -50,6 +51,58 @@ def fixture():
             targets=[[68, 9, 14, 5, 1, 3]],
         ),
     )
+
+
+class PositionExplanationTests(unittest.TestCase):
+    def setUp(self):
+        self.snapshot = fixture()
+        self.snapshot["positions"] = ["CF", "DH"]
+        a, b, c = self.snapshot["players"]
+        a["eligible"] = b["eligible"] = ["CF"]
+        a["history"], b["history"] = b["history"], a["history"]
+        for player, total, stats in (
+            (a, 43, {"Range": 40, "Throwing": 3}),
+            (b, 2, {"Range": -2, "Throwing": 4}),
+        ):
+            player["fielding"]["CF"] = [
+                dict(through="2024-12-31", innings=600, runs=total, metric="FRV", components=stats)
+            ]
+        c["eligible"] = ["DH"]
+        self.snapshot["players"].append(dict(c, id="d", history=[[95, 0, 0, 0, 0, 5]] * 3))
+
+    def test_ranked_stat_names_and_all_feasible_candidates(self):
+        self.assertEqual(
+            explain_positions(self.snapshot, {}),
+            {"CF": "Range", "DH": "Home Run Rate"},
+        )
+        result = explain_positions(self.snapshot, {"unavailable": ["c"]}, all_candidates=True)
+        self.assertEqual(result, {"CF": {"a": "Range", "b": "Home Run Rate"}, "DH": {"d": None}})
+
+    def test_missing_and_nonreconciling_fielding_components(self):
+        a, b, *_ = self.snapshot["players"]
+        measurement = b["fielding"]["CF"][0]
+        measurement.pop("components")
+        self.assertIsNone(explain_positions(self.snapshot, {})["CF"])
+        measurement["components"] = {"Range": 9}
+        with self.assertRaisesRegex(ValueError, "must sum to FRV"):
+            explain_positions(self.snapshot, {})
+        measurement["components"] = {"Range": 2}
+        projected = project(self.snapshot, draws=20, explain=True)["evidence"][a["id"]]
+        self.assertAlmostEqual(
+            projected["defense"]["CF"]["component_runs_per_inning"]["Range"], 0.04
+        )
+
+    def test_mlb_csv_uses_components_once_and_keeps_incompatible_totals(self):
+        body = (
+            "\ufeffid,total_runs,outs_total,outs_8,inf_of_runs,range_runs,arm_runs\n"
+            "a,3,100,100,3,-1,4\n"
+            "b,5,10,10,5,-1,4\n"
+        )
+        indexed, warnings = frv_rows(body, "CF", include_components=True)
+        self.assertEqual(indexed["a"]["components"], {"Range": -1, "Throwing": 4})
+        self.assertEqual(indexed["b"]["runs"], 5)
+        self.assertNotIn("components", indexed["b"])
+        self.assertIn("components do not sum to FRV", warnings[0])
 
 
 class FixedProjectionTests(unittest.TestCase):
