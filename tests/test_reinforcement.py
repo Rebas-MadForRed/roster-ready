@@ -264,21 +264,50 @@ def test_app_candidate_picker_shows_assumption_tags(inputs):
     assert any(o == "假二軍游擊（FK101）" for o in options)
 
 
+def _in_order(node) -> list:
+    """依畫面順序展開 AppTest 元素樹。"""
+    out = []
+    for child in getattr(node, "children", {}).values():
+        out.append(child)
+        out.extend(_in_order(child))
+    return out
+
+
 def test_app_star_is_explained_above_the_table():
-    """★ 依加權配置分數，不一定是進攻回升最多：說明放在表格上方，畫面不出現程式變數名。"""
+    """★ 依加權配置分數，不一定是進攻回升最多：說明放在比較表上方，畫面不出現程式變數名。"""
     at = app().run()
-    captions = [c.value for c in at.caption]
-    assert any("★ 是配置分數最高的選項" in c and "不一定是進攻回升最多" in c for c in captions)
-    assert not any("value_per_pa" in c for c in captions)
+    elements = _in_order(at.tabs[2])
+    star = next(
+        i
+        for i, e in enumerate(elements)
+        if type(e).__name__ == "Caption" and "★ 是配置分數最高的選項" in e.value
+    )
+    table = next(
+        i
+        for i, e in enumerate(elements)
+        if type(e).__name__ == "Dataframe" and "相較不補強" in e.value.columns
+    )
+    assert star < table
+    assert "不一定是進攻回升最多" in elements[star].value
+    assert not any("value_per_pa" in c.value for c in at.caption)
 
 
-def test_assumption_flags_match_the_comparison(inputs, scale):
-    result = rf.compare(inputs, setting("example_balanced", scale), inputs.candidates)
-    table = rf.validate_candidates(inputs.candidates).set_index("candidate_id", drop=False)
-    for opt in result.options:
-        c = opt.candidate
-        flags = rf.assumption_flags(inputs, table.loc[c.candidate_id])
-        assert flags == (c.positions_assumed, c.value_assumed)
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        # 有紀錄守位、有模型預估：都不是假設
+        (("FK101", "甲", "SS", "record", None, ""), (False, False)),
+        # 有模型預估時，候選人表填的值不用，能力不算假設
+        (("FK101", "甲", "SS", "assumed", 0.5, ""), (True, False)),
+        # 沒有模型預估，只有候選人表填的值：能力假設
+        (("X-9", "乙", "SS", "record", 0.01, ""), (False, True)),
+        # 兩者都沒有：旗標仍是能力假設；求解時報錯，見 test_missing_projection_...
+        (("X-9", "丙", "SS", "assumed", None, ""), (True, True)),
+    ],
+)
+def test_assumption_flags(inputs, row, expected):
+    cand = rf.validate_candidates(candidates(row)).iloc[0]
+    assert rf.assumption_flags(inputs, cand) == expected
 
 
 def test_app_detail_explains_a_bench_candidate():

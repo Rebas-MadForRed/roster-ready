@@ -182,8 +182,10 @@ def test_app_has_no_code_names_on_screen():
 
 
 def test_app_fixed_starter_defaults_to_not_fixed_and_can_be_cleared():
-    """固定先發預設「不固定」，不是 None；設了再改回不固定就不算固定。"""
+    """固定先發預設「不固定」，不是 None；設了再改回不固定就不算固定，留下的固定先發照樣生效。"""
     at = app().run()
+    editor = next(d for d in at.dataframe if "fixed" in d.value.columns)
+    assert (editor.value["fixed"] == "不固定").all()
     at.session_state["roster_editor"] = {
         "edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}},
         "added_rows": [],
@@ -191,13 +193,16 @@ def test_app_fixed_starter_defaults_to_not_fixed_and_can_be_cleared():
     }
     at.run()
     assert any("固定先發衝突" in e.value for e in at.error)
+    # 把 FK001 改回不固定，只留 FK002（假捕手乙）固定守 C：平常 C 是假捕手甲。
     at.session_state["roster_editor"] = {
-        "edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "不固定"}},
+        "edited_rows": {0: {"fixed": "不固定"}, 1: {"fixed": "C"}},
         "added_rows": [],
         "deleted_rows": [],
     }
     at.run()
     assert not at.exception and not at.error and at.metric
+    lineup = next(d.value for d in at.dataframe if "缺陣後・加權" in d.value.columns)
+    assert set(lineup.iloc[0]) == {"假捕手乙"}
 
 
 def test_double_absence_download(inputs, scale):
