@@ -120,7 +120,7 @@ FIELD_XY: dict[str, tuple[float, float]] = {
 }
 FIELD_X = (0.0, 640.0)
 FIELD_Y = (60.0, 536.0)
-FIELD_WIDTH = 600  # 像素；高度依比例
+FIELD_WIDTH = 520  # 像素；高度依比例。1280 寬時旁邊還放得下 290 像素的說明欄
 FIELD_K = FIELD_WIDTH / (FIELD_X[1] - FIELD_X[0])  # 每個畫布單位幾像素
 PILL_H = 50
 FIELD_LINE = "#c7c7cc"
@@ -134,6 +134,7 @@ WARN_BG = "#fff6dc"
 WARN_INK = "#7a4f00"
 EMPTY_LABEL = "❌ 無人可排"
 SINGLE_POINT_LABEL = "⚠ 單點依賴"
+FIXED_LABEL = "固定"
 
 
 def text_width(text: str, size: float) -> float:
@@ -159,12 +160,17 @@ def field_data(
     names: Mapping[str, str],
     absent: tuple[str, ...] = (),
     single_points: tuple[str, ...] = (),
+    *,
+    gone_label: str = "缺陣",
+    fixed: tuple[str, ...] = (),
 ) -> dict[str, pd.DataFrame]:
-    """球場圖各圖層的資料：膠囊、缺陣註記、單點依賴、移防箭頭。
+    """球場圖各圖層的資料：膠囊、缺陣註記、單點依賴、固定先發、移防箭頭。
 
     `base` 是比較基準（健康基準或「不補強」），`now` 是要畫的配置；值為 None 表示這席排不滿。
+    `absent` 裡的人原本守的位置加灰字註記（`gone_label`，名單設定用「不可上場」）；
+    `fixed` 是名單設定固定先發的守位，膠囊上緣加「固定」。
     """
-    pills, notes, badges = [], [], []
+    pills, notes, badges, pins = [], [], [], []
     halves: dict[str, float] = {}  # 每個膠囊的半寬（畫布單位），箭頭依實際邊界裁切
     for pos, (x, y) in FIELD_XY.items():
         pid = now.get(pos)
@@ -190,7 +196,7 @@ def field_data(
         )
         gone = base.get(pos)
         if gone and gone in absent and gone != pid:
-            note = f"{names.get(gone, gone)} 缺陣"
+            note = f"{names.get(gone, gone)} {gone_label}"
             nhalf = (text_width(note, 14) / FIELD_K + 16) / 2
             top = y + PILL_H / 2 + 4
             notes.append(
@@ -213,6 +219,9 @@ def field_data(
             badges.append(
                 {"x": bx + 38, "y": y - PILL_H / 2, "x1": bx - 4, "x2": bx + 82, "label": ""}
             )
+        if pid and pos in fixed:
+            phalf = (text_width(FIXED_LABEL, 12) / FIELD_K + 16) / 2
+            pins.append({"x": x, "y": y - PILL_H / 2 - 4, "x1": x - phalf, "x2": x + phalf})
     arrows, heads = [], []
     for i, (pid, a, b) in enumerate(field_moves(base, now)):
         (ax, ay), (bx, by) = FIELD_XY[a], FIELD_XY[b]
@@ -238,6 +247,7 @@ def field_data(
         "pills": pd.DataFrame(pills),
         "notes": pd.DataFrame(notes, columns=list(NOTE_COLUMNS)),
         "badges": pd.DataFrame(badges, columns=["x", "y", "x1", "x2", "label"]),
+        "pins": pd.DataFrame(pins, columns=["x", "y", "x1", "x2"]),
         "arrows": pd.DataFrame(arrows, columns=["move", "order", "x", "y"]),
         "heads": pd.DataFrame(heads, columns=["move", "x", "y", "angle", "player_id"]),
     }
@@ -398,6 +408,17 @@ def field_chart(data: Mapping[str, pd.DataFrame], label: str = "守備位置圖"
             .encode(**box),
             alt.Chart(badges)
             .mark_text(fontSize=12, fontWeight=600, color=WARN_INK, baseline="middle")
+            .encode(x=_fx("x"), y=_fy("y"), text="label:N"),
+        ]
+    pins = data.get("pins")
+    if pins is not None and not pins.empty:
+        pins = pins.assign(label=FIXED_LABEL, y1=pins["y"] - 12, y2=pins["y"] + 12)
+        layers += [
+            alt.Chart(pins)
+            .mark_rect(cornerRadius=12, fill=CARD, stroke=INK_MUTED, strokeWidth=1)
+            .encode(**box),
+            alt.Chart(pins)
+            .mark_text(fontSize=12, fontWeight=600, color=INK, baseline="middle")
             .encode(x=_fx("x"), y=_fy("y"), text="label:N"),
         ]
     # 點選層：在所有圖層之上，透明，涵蓋膠囊與缺陣註記

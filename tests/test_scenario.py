@@ -177,7 +177,7 @@ def test_app_has_no_code_names_on_screen():
     """畫面文字不出現程式變數名或數學符號（投影給教練看）；細節留在 tooltip。"""
     at = app().run()
     visible = [c.value for c in at.caption] + [m.value for m in at.markdown]
-    for word in ("value_per_pa", "τ", "a ×", "w ×"):
+    for word in ("value_per_pa", "τ", "a ×", "w ×", "case_kind"):
         assert not any(word in text for text in visible), word
 
 
@@ -354,3 +354,71 @@ def test_app_stops_on_conflicting_fixed_starters():
     assert not at.exception
     assert any("固定先發衝突" in e.value for e in at.error)
     assert not at.metric
+
+
+def _in_order(node) -> list:
+    """依畫面順序展開 AppTest 元素樹。"""
+    out = []
+    for child in getattr(node, "children", {}).values():
+        out.append(child)
+        out.extend(_in_order(child))
+    return out
+
+
+def _index(elements, kind: str, test) -> int:
+    return next(
+        i
+        for i, e in enumerate(elements)
+        if type(e).__name__ == kind and test(getattr(e, "value", ""))
+    )
+
+
+def test_app_outage_first_screen_order():
+    """缺陣頁：一句話代價 → 球場圖旁的理由與移防鏈 → 指標卡 → 翻轉區間 → 最後是情境與下載。"""
+    at = app().run()
+    elements = _in_order(at.tabs[1])
+    cost = _index(elements, "Markdown", lambda v: "照目前教練設定排" in v)
+    reason = _index(elements, "Markdown", lambda v: v.startswith("**SS 為什麼排"))
+    moves = _index(elements, "Subheader", lambda v: v == "移防鏈")
+    metric = next(i for i, e in enumerate(elements) if type(e).__name__ == "Metric")
+    flip = _index(elements, "Subheader", lambda v: v.startswith("翻轉區間"))
+    download = _index(elements, "Subheader", lambda v: v == "下載")
+    kind = next(i for i, e in enumerate(elements) if getattr(e, "key", None) == "case_kind")
+    assert cost < reason < moves < metric < flip < download < kind
+    # 頁首只剩標題和一句說明；產品名在側欄
+    assert "陣容有備 Roster Ready" in [c.value for c in at.sidebar.caption]
+
+
+def test_app_outage_shows_the_last_change():
+    """演示腳本：SS 先設重打擊，再改平衡；球場圖旁寫出改了什麼、推薦和代價怎麼變。"""
+    at = app().run()
+    assert not any("最近一次調整" in m.value for m in at.markdown)
+    at.segmented_control(key="level_SS").set_value("offense").run()
+    at.segmented_control(key="level_SS").set_value("balanced").run()
+    note = next(m.value for m in at.markdown if "改了什麼" in m.value)
+    assert "SS 重打擊 → 平衡" in note
+    assert "SS 假二壘 → 假工具人" in note
+    assert "每場少打 0.155 分 → 每場少打 0.126 分" in note
+    assert any(m.value == "**SS 為什麼排假工具人**" for m in at.markdown)
+    # 只切換翻轉守位（不改設定）時，說明沿用上一次的調整
+    at.selectbox(key="flip_pos").set_value("2B").run()
+    assert any("SS 重打擊 → 平衡" in m.value for m in at.markdown)
+
+
+def test_app_roster_field_only_after_roster_changes():
+    """名單設定的球場圖：沒改可上場或固定先發時不畫；改了才畫，固定先發標「固定」。"""
+    at = app().run()
+    heading = "今天名單的健康基準陣容"
+    assert heading not in [h.value for h in at.tabs[0].subheader]
+    at.session_state["roster_editor"] = {
+        "edited_rows": {5: {"available": False}, 1: {"fixed": "C"}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert not at.exception
+    assert heading in [h.value for h in at.tabs[0].subheader]
+    legend = next(
+        c.value for c in at.tabs[0].caption if c.value.startswith("淡藍底：和名單未調整時")
+    )
+    assert "灰字：不可上場" in legend and "固定：名單設定指定的先發" in legend

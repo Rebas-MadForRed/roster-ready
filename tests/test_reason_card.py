@@ -356,3 +356,16 @@ def test_app_explain_tab_infeasible():
     at.selectbox(key="gate_SS").select("至少 30 場").run()
     assert not at.exception
     assert any("沒有理由卡" in c.value for c in at.caption)
+
+
+def test_reason_does_not_credit_a_zero_weight_position(inputs, scale, settings):
+    # SS 設重打擊（權重 0）時，假二壘的偏好分領先來自連帶移防的 2B，不是 SS 的設定。
+    s = settings["example_balanced"]
+    sc = scenario.Scenario(
+        {**dict(s.level), "SS": "offense"}, scale, min_starts=dict(s.min_starts), absent=("FK005",)
+    )
+    ss = reason_card.explain(scenario.run(inputs, sc)).card("SS")
+    assert ss.pick.weight == 0 and ss.alternative.batting_gap < 0
+    text = reason_card.reason_text(ss, inputs.names)
+    assert "連帶移防守位的守備偏好分差距比較大" in text
+    assert "設成「重打擊」" not in text

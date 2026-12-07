@@ -292,6 +292,24 @@ def test_app_star_is_explained_above_the_table():
     assert not any("value_per_pa" in c.value for c in at.caption)
 
 
+def test_app_comparison_comes_before_candidate_data():
+    """補強頁先看比較表；候選人資料收在表格下面的展開區。"""
+    at = app().run()
+    elements = _in_order(at.tabs[2])
+    table = next(
+        i
+        for i, e in enumerate(elements)
+        if type(e).__name__ == "Dataframe" and "相較不補強" in e.value.columns
+    )
+    data = next(
+        i
+        for i, e in enumerate(elements)
+        if type(e).__name__ == "Expander" and e.label.startswith("候選人資料")
+    )
+    assert table < data
+    assert not any(h.value == "候選人" for h in at.tabs[2].subheader)
+
+
 @pytest.mark.parametrize(
     ("row", "expected"),
     [

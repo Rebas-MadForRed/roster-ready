@@ -78,6 +78,20 @@ def test_field_empty_seat_and_single_point(report):
     assert len(data["badges"]) == 1
 
 
+def test_field_marks_fixed_starter_and_unavailable(report):
+    base = report.healthy.weighted.best.assignment
+    now = {**base, "3B": "FK007"}
+    data = charts.field_data(
+        base, now, report.names, (base["3B"],), gone_label="不可上場", fixed=("C",)
+    )
+    assert list(data["notes"]["name"]) == [f"{report.names[base['3B']]} 不可上場"]
+    pin = data["pins"].iloc[0]
+    assert len(data["pins"]) == 1 and pin["x"] == charts.FIELD_XY["C"][0]
+    # 「固定」在膠囊上緣之上，不壓到守位字
+    assert pin["y"] < charts.FIELD_XY["C"][1] - charts.PILL_H / 2
+    assert charts.field_data(base, base, report.names)["pins"].empty
+
+
 def test_field_pill_fits_long_name(report):
     base = report.healthy.weighted.best.assignment
     data = charts.field_data(base, base, {**report.names, base["DH"]: "很長很長的名字六字"})
