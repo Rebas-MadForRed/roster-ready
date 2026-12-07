@@ -29,7 +29,12 @@ from roster_ready.eligibility import (
     POSITIONS,
     RECORD,
 )
-from roster_ready.outage_export import export_json
+from roster_ready.outage_export import (
+    CASE_KINDS,
+    REBAS_SOURCE,
+    SYNTHETIC_SOURCE,
+    export_json,
+)
 
 ROOT = scenario.ROOT
 THEME_CSS = Path(__file__).with_name("theme.css")
@@ -301,11 +306,36 @@ def highlight_changes(frame: pd.DataFrame) -> pd.DataFrame:
     return styles
 
 
-def outage_tab(inputs: scenario.Inputs, sc: scenario.Scenario, unavailable) -> tuple[str, ...]:
-    """缺陣測試分頁；回傳選定的缺陣球員，給補強比較沿用。"""
+def outage_tab(
+    inputs: scenario.Inputs, sc: scenario.Scenario, unavailable
+) -> tuple[tuple[str, ...], str]:
+    """缺陣測試分頁；回傳選定的缺陣球員與情境種類，給補強比較與結果說明沿用。"""
     absent = absent_picker(inputs, unavailable)
-    outage_body(inputs, dataclasses.replace(sc, absent=absent))
-    return absent
+    kind = case_kind_picker(inputs)
+    outage_body(inputs, dataclasses.replace(sc, absent=absent), kind)
+    return absent, kind
+
+
+def case_kind_picker(inputs: scenario.Inputs) -> str:
+    """假設情境或真實缺陣案例；預設假設，假資料只能是假設。"""
+    if inputs.is_fake or "case_kind" not in st.session_state:
+        st.session_state["case_kind"] = "hypothetical"
+    kind = st.segmented_control(
+        "這次缺陣是",
+        list(CASE_KINDS),
+        key="case_kind",
+        format_func=CASE_KINDS.get,
+        required=True,
+        disabled=inputs.is_fake,
+        help="選「真實缺陣案例」前，請確認這次缺陣真的發生過。假資料一律是假設情境。",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
+    )
+    if kind == "hypothetical":
+        st.caption("假設情境：這次缺陣不是實際發生的事件；下載的資料也標為假設（case_kind）。")
+    else:
+        st.caption("真實缺陣案例：下載的資料標為真實（case_kind）。")
+    return kind
 
 
 def absent_picker(inputs: scenario.Inputs, unavailable) -> tuple[str, ...]:
@@ -320,16 +350,18 @@ def absent_picker(inputs: scenario.Inputs, unavailable) -> tuple[str, ...]:
         choices,
         format_func=lambda p: f"{names[p]}（{p}）",
         key="absent",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     return tuple(absent)
 
 
-def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
+def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario, case_kind: str) -> None:
     names = inputs.names
     report = scenario.run(inputs, sc)
     st.download_button(
         "下載缺陣結果與設定",
-        data=export_json(report),
+        data=export_json(report, case_kind),
         file_name="roster-ready-outage.json",
         mime="application/json",
         on_click="ignore",
@@ -617,6 +649,8 @@ def flip_section(report: scenario.Report) -> None:
         index=FIELD_POSITIONS.index("SS"),
         format_func=pos_label,
         key="flip_pos",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     result = report.flips(pos)
     st.caption(
@@ -688,6 +722,8 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
         default=list(table["candidate_id"]),
         format_func=lambda c: f"{table.set_index('candidate_id').at[c, 'name']}（{c}）",
         key="candidates",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     if not chosen:
         st.info("請至少選一位候選人。", icon=ICON_INFO)
@@ -700,6 +736,8 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
         ["加權", "純打擊"],
         default="加權",
         key="reinforce_mode",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
         format_func=lambda m: "目前教練設定（加權）" if m == "加權" else "純打擊",
         required=True,
     )
@@ -811,6 +849,8 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
         list(options),
         format_func=lambda c: candidate_label(options[c].candidate),
         key="reinforce_detail",
+        # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
+        persist_state="page",
     )
     opt = options[cid]
     names = {**result.base.report.names, cid: opt.candidate.name}
@@ -873,7 +913,10 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
 
 
 def explain_tab(
-    inputs: scenario.Inputs, sc: scenario.Scenario, settings: dict[str, coach.CoachSettings]
+    inputs: scenario.Inputs,
+    sc: scenario.Scenario,
+    settings: dict[str, coach.CoachSettings],
+    case_kind: str,
 ) -> None:
     names = inputs.names
     report = scenario.run(inputs, sc)
@@ -891,6 +934,7 @@ def explain_tab(
     with st.container(key="explain_settings"):
         st.subheader("這次的設定")
         rows = reason_card.settings_rows(expl, setting_id, EXAMPLE_NAMES)
+        rows.insert(1, ("情境", CASE_KINDS[case_kind]))
         st.markdown("\n".join(f"- **{k}**：{v}" for k, v in rows))
         st.caption(" ".join(reason_card.STANDING_NOTES))
 
@@ -1026,7 +1070,8 @@ def main() -> None:
     if inputs.is_fake:
         st.warning(f"目前使用{inputs.label}，球員與數字都不是真實資料。", icon=":material/science:")
     levels, gates = coach_sidebar(scale, settings)
-    st.sidebar.caption("資料來源：Rebas Open Data（ODC-By 1.0）。")
+    # 假資料不是 Rebas Open Data，不宣稱授權；文字和匯出的 JSON 一致（#38）。
+    st.sidebar.caption(SYNTHETIC_SOURCE["note"] if inputs.is_fake else REBAS_SOURCE["attribution"])
 
     roster, outage, reinforce, explain = st.tabs(["名單設定", "缺陣測試", "補強比較", "結果說明"])
     with roster:
@@ -1053,11 +1098,11 @@ def main() -> None:
     with roster:
         eligibility_section(scenario.run(inputs, sc))
     with outage:
-        absent = outage_tab(inputs, sc, unavailable)
+        absent, case_kind = outage_tab(inputs, sc, unavailable)
     with reinforce:
         reinforcement_tab(inputs, dataclasses.replace(sc, absent=absent))
     with explain:
-        explain_tab(inputs, dataclasses.replace(sc, absent=absent), settings)
+        explain_tab(inputs, dataclasses.replace(sc, absent=absent), settings, case_kind)
 
 
 main()

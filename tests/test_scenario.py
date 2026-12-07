@@ -114,6 +114,23 @@ def test_export_attribution(inputs, scale):
     assert real["note"] is None
 
 
+def test_export_case_kind(inputs, scale):
+    # #11：假設的缺陣情境要在匯出資料標明；預設假設，假資料不能標成真實案例。
+    sc = scenario.Scenario(levels("example_balanced"), scale, absent=("FK002", "FK005"))
+    fake_report = scenario.run(inputs, sc)
+    payload = json.loads(outage_export.export_json(fake_report))
+    assert payload["assumptions"]["case_kind"] == "hypothetical"
+    with pytest.raises(ValueError, match="假資料"):
+        outage_export.export_json(fake_report, "real")
+    with pytest.raises(ValueError, match="case_kind"):
+        outage_export.export_json(fake_report, "guess")
+
+    real_report = scenario.run(dataclasses.replace(inputs, is_fake=False), sc)
+    for kind in outage_export.CASE_KINDS:
+        payload = json.loads(outage_export.export_json(real_report, kind))
+        assert payload["assumptions"]["case_kind"] == kind
+
+
 def test_unknown_players_are_rejected(inputs, scale):
     with pytest.raises(ValueError, match="缺陣"):
         scenario.run(inputs, scenario.Scenario(levels("example_offense"), scale, absent=("X",)))
@@ -150,6 +167,7 @@ def test_double_absence_download(inputs, scale):
         assert payload["data"]["synthetic"] is True
         assert payload["data"]["source"] is None and payload["data"]["license"] is None
         assert payload["assumptions"]["absent"] == list(absent)
+        assert payload["assumptions"]["case_kind"] == "hypothetical"
         assert payload["assumptions"]["position_weights"] == sc.weights
         assert payload["healthy"]["weighted"]["feasible"]
         result = payload["outage"]["weighted"]
@@ -162,6 +180,89 @@ def test_double_absence_download(inputs, scale):
             assert any(shortage["positions"] == ["C"] for shortage in result["shortages"])
             assert "lineup" not in result
             assert payload["cost"]["weighted"] is None
+
+
+def test_app_labels_fake_data_and_hypothetical_case():
+    at = app().run()
+    assert not at.exception
+    sidebar = " ".join(c.value for c in at.sidebar.caption)
+    assert "合成示範資料" in sidebar and "ODC-By" not in sidebar
+    kind = at.segmented_control(key="case_kind")
+    assert kind.value == "hypothetical" and kind.proto.disabled
+    assert any(c.value.startswith("假設情境") for c in at.caption)
+    assert any("**情境**：假設情境" in m.value for m in at.markdown)
+
+
+def test_app_real_data_can_mark_real_case(monkeypatch):
+    # 真實資料時才能選「真實缺陣案例」；側欄改標 Rebas Open Data 與授權。
+    import streamlit as st
+
+    fake = scenario.fake_inputs
+
+    def real_inputs(*args, **kwargs):
+        return dataclasses.replace(fake(*args, **kwargs), is_fake=False)
+
+    monkeypatch.setattr(scenario, "fake_inputs", real_inputs)
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    try:
+        at = app().run()
+        assert not at.exception
+        sidebar = " ".join(c.value for c in at.sidebar.caption)
+        assert outage_export.REBAS_SOURCE["attribution"] in sidebar
+        kind = at.segmented_control(key="case_kind")
+        assert kind.value == "hypothetical" and not kind.proto.disabled
+        kind.set_value("real").run()
+        assert not at.exception
+        assert any(c.value.startswith("真實缺陣案例") for c in at.caption)
+        assert any("**情境**：真實缺陣案例" in m.value for m in at.markdown)
+
+        # Codex 審查：固定先發衝突時切換不會畫出來，修正後仍要保留「真實」，不能默默改回假設。
+        conflict = {"edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}}}
+        at.session_state["roster_editor"] = {**conflict, "added_rows": [], "deleted_rows": []}
+        at.run()
+        assert any("固定先發衝突" in e.value for e in at.error)
+        at.session_state["roster_editor"] = {
+            "edited_rows": {},
+            "added_rows": [],
+            "deleted_rows": [],
+        }
+        at.run()
+        assert not at.exception
+        assert at.segmented_control(key="case_kind").value == "real"
+        assert any("**情境**：真實缺陣案例" in m.value for m in at.markdown)
+    finally:
+        st.cache_data.clear()
+        st.cache_resource.clear()
+
+
+def test_app_keeps_choices_through_fixed_starter_conflict():
+    # 固定先發衝突時，缺陣測試以下的選單都不會畫出來；修正後要保留原本的選擇，不能回到預設。
+    at = app().run()
+    at.multiselect(key="absent").set_value(["FK002", "FK006"]).run()
+    at.selectbox(key="flip_pos").select("2B").run()
+    at.segmented_control(key="reinforce_mode").set_value("純打擊").run()
+    chosen = at.multiselect(key="candidates").value[:2]
+    at.multiselect(key="candidates").set_value(chosen).run()
+    assert at.selectbox(key="reinforce_detail").value == chosen[0]
+    at.selectbox(key="reinforce_detail").select(chosen[1]).run()
+    assert not at.exception
+
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert any("固定先發衝突" in e.value for e in at.error)
+    at.session_state["roster_editor"] = {"edited_rows": {}, "added_rows": [], "deleted_rows": []}
+    at.run()
+    assert not at.exception
+    assert at.multiselect(key="absent").value == ["FK002", "FK006"]
+    assert at.selectbox(key="flip_pos").value == "2B"
+    assert at.multiselect(key="candidates").value == chosen
+    assert at.segmented_control(key="reinforce_mode").value == "純打擊"
+    assert at.selectbox(key="reinforce_detail").value == chosen[1]
 
 
 def test_app_switching_example_updates_levels_and_gate():
