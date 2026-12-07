@@ -7,6 +7,26 @@ from roster_ready.eligibility import validate_overrides
 from roster_ready.scenario import Report
 from roster_ready.solver import SolveResult
 
+# Rebas Open Data 公開使用須標示來源並註明授權（docs/sources.md）。
+REBAS_SOURCE = {
+    "source": {
+        "name": "Rebas Open Data",
+        "url": "https://github.com/rebas-tw/rebas.tw-open-data",
+    },
+    "license": {
+        "name": "ODC-By 1.0",
+        "url": "https://opendatacommons.org/licenses/by/1-0/",
+    },
+    "attribution": "資料來源：Rebas Open Data，採 ODC-By 1.0 授權。",
+    "note": None,
+}
+SYNTHETIC_SOURCE = {
+    "source": None,
+    "license": None,
+    "attribution": None,
+    "note": "合成示範資料，不是 Rebas Open Data，不附資料授權聲明。",
+}
+
 
 def _result(result: SolveResult) -> dict:
     if result.infeasibility is not None:
@@ -31,6 +51,7 @@ def export_json(report: Report) -> str:
         "data": {
             "label": inputs.label,
             "synthetic": inputs.is_fake,
+            **(SYNTHETIC_SOURCE if inputs.is_fake else REBAS_SOURCE),
             "cutoff_date": report.eligibility.cutoff_date,
             "roster": report.names,
         },
