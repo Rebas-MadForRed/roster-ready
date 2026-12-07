@@ -128,7 +128,7 @@ def expectancy(plays):
 
 def re24(play, table):
     after = 0.0 if play.after[0] == 3 else table[play.after]
-    return table[play.before] - after + play.runs
+    return after - table[play.before] + play.runs
 
 
 def event_values(plays, table):
