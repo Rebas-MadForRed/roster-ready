@@ -241,9 +241,11 @@ def test_app_keeps_choices_through_fixed_starter_conflict():
     at = app().run()
     at.multiselect(key="absent").set_value(["FK002", "FK006"]).run()
     at.selectbox(key="flip_pos").select("2B").run()
-    first = at.multiselect(key="candidates").value[0]
-    at.multiselect(key="candidates").set_value([first]).run()
     at.segmented_control(key="reinforce_mode").set_value("純打擊").run()
+    chosen = at.multiselect(key="candidates").value[:2]
+    at.multiselect(key="candidates").set_value(chosen).run()
+    assert at.selectbox(key="reinforce_detail").value == chosen[0]
+    at.selectbox(key="reinforce_detail").select(chosen[1]).run()
     assert not at.exception
 
     at.session_state["roster_editor"] = {
@@ -258,8 +260,9 @@ def test_app_keeps_choices_through_fixed_starter_conflict():
     assert not at.exception
     assert at.multiselect(key="absent").value == ["FK002", "FK006"]
     assert at.selectbox(key="flip_pos").value == "2B"
-    assert at.multiselect(key="candidates").value == [first]
+    assert at.multiselect(key="candidates").value == chosen
     assert at.segmented_control(key="reinforce_mode").value == "純打擊"
+    assert at.selectbox(key="reinforce_detail").value == chosen[1]
 
 
 def test_app_switching_example_updates_levels_and_gate():
