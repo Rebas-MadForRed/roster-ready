@@ -2,9 +2,9 @@
 
 啟動：`uv run streamlit run src/roster_ready/app.py`
 
-三個畫面：名單設定、缺陣測試（含純打擊／加權並列、球場圖與翻轉區間）、補強比較。理由卡（#23）
-之後加入。點球場圖上的球員會開球員資訊視窗。計算都在 `scenario.py`、`reinforcement.py`，
-這裡只處理輸入與呈現。
+四個畫面：名單設定、缺陣測試（含純打擊／加權並列、球場圖與翻轉區間）、補強比較、結果說明（理由卡，#23）。
+點球場圖上的球員會開球員資訊視窗。計算都在 `scenario.py`、`reinforcement.py`、`reason_card.py`、
+`player.py`，這裡只處理輸入與呈現。
 外觀是 Apple 風格：主題在 `.streamlit/config.toml`，config 做不到的部分在 `theme.css`。
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from roster_ready import charts, coach, fake_data, player, reinforcement, scenario
+from roster_ready import charts, coach, fake_data, player, reason_card, reinforcement, scenario
 from roster_ready import solver as sv
 from roster_ready.eligibility import (
     BELOW_THRESHOLD,
@@ -869,6 +869,152 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
     st.dataframe(frame.style.apply(mark, axis=None), width="stretch")
 
 
+# --- 結果說明（理由卡，#23） ---
+
+
+def explain_tab(
+    inputs: scenario.Inputs, sc: scenario.Scenario, settings: dict[str, coach.CoachSettings]
+) -> None:
+    names = inputs.names
+    report = scenario.run(inputs, sc)
+    expl = reason_card.explain(report)
+    st.container(key="verdict").markdown(reason_card.headline(expl, names))
+    if not expl.feasible:
+        if not report.healthy.feasible:
+            show_infeasible(report.healthy.pure, names, "健康基準")
+        else:
+            show_infeasible(report.outage.pure, names, "缺陣後")
+        st.caption("排不滿時沒有推薦先發，所以沒有理由卡。")
+        return
+
+    setting_id = reason_card.matching_setting(sc, settings)
+    with st.container(key="explain_settings"):
+        st.subheader("這次的設定")
+        rows = reason_card.settings_rows(expl, setting_id, EXAMPLE_NAMES)
+        st.markdown("\n".join(f"- **{k}**：{v}" for k, v in rows))
+        st.caption(" ".join(reason_card.STANDING_NOTES))
+
+    st.subheader("為什麼換人")
+    if not expl.changed:
+        st.info("和健康基準相比沒有守位換人。", icon=ICON_INFO)
+    for card in expl.changed:
+        why_card(card, names)
+
+    st.subheader("其他守位")
+    st.caption("粗體：只改這個守位的等級就會換人。")
+    view = other_positions(expl.unchanged, names)
+    bold = [c.level_sensitive for c in expl.unchanged]
+    st.dataframe(
+        view.style.apply(lambda r: ["font-weight: 700" if bold[r.name] else ""] * len(r), axis=1),
+        hide_index=True,
+        width="stretch",
+    )
+
+    with st.expander("每個守位的完整數字"):
+        st.dataframe(full_numbers(expl, names), hide_index=True, width="stretch")
+        st.caption(
+            "次佳：把推薦人選從這個守位拿掉後重新求解的最佳配置；差距是整套陣容（含連鎖移防），"
+            "推薦配置 − 次佳配置。進攻與守備偏好分分開列，不相加。"
+        )
+
+
+def _num(x: float | None, digits: int = 3) -> str:
+    if x is None:
+        return "—"
+    return f"{x:+.{digits}f}".replace("-", "−")
+
+
+def why_card(card: reason_card.Card, names: dict[str, str]) -> None:
+    pick, alt = card.pick, card.alternative
+    with st.container(border=True, key=f"why_{card.position}"):
+        tag = (
+            "新進先發"
+            if not any(m.player_id == pick.player_id and m.before for m in card.moves)
+            else "移防"
+        )
+        st.markdown(f"#### {pos_label(card.position)}・{names[pick.player_id]}　`{tag}`")
+        st.markdown(reason_card.reason_text(card, names))
+        left, right = st.columns(2, gap="large")
+        rows = {"進攻（每場）": [_num(pick.batting)]}
+        if not pick.is_dh:
+            rows["守備信任（SD）"] = [_trust(pick)]
+            rows[f"守備偏好分（× {pick.weight:g}）"] = [_num(pick.preference)]
+        columns = [names[pick.player_id]]
+        if alt is not None:
+            columns.append(f"{names[alt.side.player_id]}（次佳）")
+            rows["進攻（每場）"].append(_num(alt.side.batting))
+            if not pick.is_dh:
+                rows["守備信任（SD）"].append(_trust(alt.side))
+                rows[f"守備偏好分（× {pick.weight:g}）"].append(_num(alt.side.preference))
+        left.dataframe(pd.DataFrame(rows, index=columns).T, width="stretch")
+        left.caption(
+            "各列分開看，不加總。這是這個守位的兩人；連鎖移防的影響算在上面那句的整套差距裡。"
+        )
+        facts = [
+            "**移防**：" + ("；".join(reason_card.move_text(m, names) for m in card.moves) or "無"),
+            f"**健康時**：{names[card.healthy_player]} 守 {card.position}",
+            f"**改設定會怎樣**：{reason_card.level_text(card, names)}",
+            f"**翻轉提示**：{reason_card.flip_text(card, names)}",
+        ]
+        if card.gate_excluded:
+            who = "、".join(names[p] for p in card.gate_excluded)
+            facts.append(f"**只因門檻被排除**：{who}")
+        right.markdown("\n\n".join(facts))
+        for w in card.warnings:
+            right.caption(f"⚠ {w}")
+
+
+def _trust(side: reason_card.Side) -> str:
+    if side.trust is None:
+        return "—"
+    return "缺資料（以 0 代理）" if side.trust_missing else _num(side.trust, 1)
+
+
+def _no_alternative(card: reason_card.Card) -> str:
+    return "固定先發" if card.fixed else "無人可替"
+
+
+def other_positions(cards: tuple[reason_card.Card, ...], names: dict[str, str]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "守位": [pos_label(c.position) for c in cards],
+            "先發": [names[c.pick.player_id] for c in cards],
+            "進攻（每場）": [_num(c.pick.batting) for c in cards],
+            "次佳": [
+                f"{names[c.alternative.side.player_id]}（{_num(c.alternative.side.batting)}）"
+                if c.alternative
+                else _no_alternative(c)
+                for c in cards
+            ],
+            "改設定會不會換人": [reason_card.level_text(c, names) for c in cards],
+            "提醒": ["；".join(c.warnings) for c in cards],
+        }
+    )
+
+
+def full_numbers(expl: reason_card.Explanation, names: dict[str, str]) -> pd.DataFrame:
+    rows = []
+    for c in expl.cards:
+        alt = c.alternative
+        rows.append(
+            {
+                "守位": c.position,
+                "推薦": names[c.pick.player_id],
+                "進攻": _num(c.pick.batting),
+                "守備信任": _trust(c.pick),
+                "權重": "—" if c.pick.weight is None else f"{c.pick.weight:g}",
+                "偏好分": "—" if c.pick.is_dh else _num(c.pick.preference),
+                "累計先發": "—" if c.starts is None else c.starts,
+                "次佳": names[alt.side.player_id] if alt else _no_alternative(c),
+                "整套進攻差": _num(alt.batting_gap) if alt else "—",
+                "整套偏好分差": _num(alt.preference_gap) if alt else "—",
+                "翻轉提示": reason_card.flip_text(c, names),
+                "提醒": "；".join(c.warnings),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 # --- 主程式 ---
 
 
@@ -882,7 +1028,7 @@ def main() -> None:
     levels, gates = coach_sidebar(scale, settings)
     st.sidebar.caption("資料來源：Rebas Open Data（ODC-By 1.0）。")
 
-    roster, outage, reinforce = st.tabs(["名單設定", "缺陣測試", "補強比較"])
+    roster, outage, reinforce, explain = st.tabs(["名單設定", "缺陣測試", "補強比較", "結果說明"])
     with roster:
         page_head("roster", "名單設定", "今天誰能上、誰固定先發，以及每個人過去守過哪些位置。")
         unavailable, fixed, conflicts = roster_tab(inputs)
@@ -890,8 +1036,10 @@ def main() -> None:
         page_head("outage", "缺陣測試", "少了誰，誰補上，每場少打多少分。")
     with reinforce:
         page_head("reinforce", "補強比較", "每位候選人分別加入名單，看能補回多少。")
+    with explain:
+        page_head("explain", "結果說明", "先看結論，再看換人的理由；其他守位一表看完。")
     if conflicts:
-        for tab in (outage, reinforce):
+        for tab in (outage, reinforce, explain):
             with tab:
                 st.error("名單設定的固定先發有衝突，請先修正。", icon=ICON_ERROR)
         return
@@ -908,6 +1056,8 @@ def main() -> None:
         absent = outage_tab(inputs, sc, unavailable)
     with reinforce:
         reinforcement_tab(inputs, dataclasses.replace(sc, absent=absent))
+    with explain:
+        explain_tab(inputs, dataclasses.replace(sc, absent=absent), settings)
 
 
 main()
