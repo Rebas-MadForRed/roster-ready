@@ -6,6 +6,8 @@ A 線的 `fielding` 完成前，B 線用這裡產生、格式相同的假資料�
 
 from __future__ import annotations
 
+import argparse
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +15,7 @@ import pandas as pd
 FAKE_TEAM_ID = "FAKE1"
 FAKE_CUTOFF_DATE = "2026-07-01"
 FAKE_AS_OF_DATE = FAKE_CUTOFF_DATE
+FAKE_MODEL_VERSION = "marcel-2026-fake"
 
 # player_id -> (player_name, {position: (2025 出賽場次, 2026 出賽場次)})
 _PROFILES: dict[str, tuple[str, dict[str, tuple[int, int]]]] = {
@@ -251,6 +254,92 @@ def write_fake_data(root: Path) -> dict[str, Path]:
     return paths
 
 
-if __name__ == "__main__":
-    for name, path in write_fake_data(Path("data/processed/fake")).items():
+def write_contract_fixture(root: Path) -> dict[str, Path]:
+    """Write the two core handoff tables and supporting inputs under a new test root."""
+    from roster_ready.eligibility import OVERRIDE_COLUMNS
+
+    root.mkdir(parents=True, exist_ok=False)
+    processed = root / "data/processed"
+    manual = root / "data/manual"
+    projections = root / "artifacts/projections" / f"{FAKE_MODEL_VERSION}.parquet"
+    meta = projections.with_suffix(".meta.json")
+    paths = {
+        "players": processed / "players.parquet",
+        "fielding": processed / "fielding" / f"{FAKE_CUTOFF_DATE}.parquet",
+        "projections": projections,
+        "projections_meta": meta,
+        "roster": manual / f"roster_{FAKE_TEAM_ID}_{FAKE_AS_OF_DATE}.csv",
+        "overrides": manual / "eligibility_overrides.csv",
+    }
+    for path in paths.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    vpa = fake_value_per_pa()
+    target_season = int(FAKE_CUTOFF_DATE[:4])
+    players = fake_players()
+    players.assign(
+        name_aliases=[[name] for name in players["player_name"]],
+        bats="R",
+        first_season=[
+            target_season if pid == "FK014" else _SEASONS[0] for pid in players["player_id"]
+        ],
+        last_season=target_season,
+    ).to_parquet(paths["players"], index=False)
+    fake_fielding().to_parquet(paths["fielding"], index=False)
+    fake_roster().to_csv(paths["roster"], index=False)
+    pd.DataFrame(
+        [("FK014", "SS", "add", "測試無紀錄時的人工新增", "fixture", FAKE_AS_OF_DATE)],
+        columns=OVERRIDE_COLUMNS,
+    ).to_csv(paths["overrides"], index=False)
+
+    pd.DataFrame(
+        {
+            "model_version": FAKE_MODEL_VERSION,
+            "player_id": vpa.index,
+            "target_season": target_season,
+            "draw": 0,
+            "value_per_pa": vpa.to_numpy(),
+        }
+    ).to_parquet(projections, index=False)
+    meta.write_text(
+        json.dumps(
+            {
+                "model_version": FAKE_MODEL_VERSION,
+                "method": "marcel",
+                "train_seasons": [2023, 2024, 2025],
+                "train_cutoff_date": FAKE_CUTOFF_DATE,
+                "target_season": target_season,
+                "n_draws": 1,
+                "seed": None,
+                "git_commit": None,
+                "data_manifest": None,
+                "diagnostics": None,
+                "created_at": None,
+                "synthetic": True,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return paths
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--contract-root", type=Path, help="寫入新的測試目錄，保留正式目錄結構")
+    args = parser.parse_args()
+    if args.contract_root is None:
+        paths = write_fake_data(Path("data/processed/fake"))
+    else:
+        try:
+            paths = write_contract_fixture(args.contract_root)
+        except FileExistsError:
+            parser.error("--contract-root 必須是一個尚未建立的測試目錄")
+    for name, path in paths.items():
         print(f"{name}: {path}")
+
+
+if __name__ == "__main__":
+    main()
