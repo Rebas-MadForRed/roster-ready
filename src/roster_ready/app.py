@@ -256,20 +256,26 @@ def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str]
 def roster_field_section(
     inputs: scenario.Inputs, sc: scenario.Scenario, report: scenario.Report
 ) -> None:
-    """改了「可上場」或「固定先發」才出現：今天名單的健康基準陣容，和名單未調整時比較。
+    """今天名單的健康基準陣容（目前教練設定，還沒有模擬缺陣）。
 
-    沒改時不畫，避免和缺陣測試裡的健康基準重複。
+    改了「可上場」或「固定先發」時，和名單未調整時比較：換人的守位淡藍底、不可上場灰字、
+    固定先發標「固定」。沒改時只畫陣容，不標變動。
     """
-    if not (sc.unavailable or sc.fixed):
-        return
     st.subheader("今天名單的健康基準陣容")
     if not report.healthy.feasible:
         show_infeasible(report.healthy.pure, report.names, "健康基準")
         return
-    default = scenario.run(inputs, dataclasses.replace(sc, unavailable=(), fixed={}))
-    st.caption("還沒有模擬缺陣；和名單未調整時的健康基準比較（目前教練設定）。")
-    base = default.healthy.weighted.best.assignment if default.healthy.feasible else {}
     now = report.healthy.weighted.best
+    if sc.unavailable or sc.fixed:
+        default = scenario.run(inputs, dataclasses.replace(sc, unavailable=(), fixed={}))
+        base = default.healthy.weighted.best.assignment if default.healthy.feasible else {}
+        st.caption("還沒有模擬缺陣；和名單未調整時的健康基準比較（目前教練設定）。")
+    else:
+        base = now.assignment
+        st.caption(
+            "還沒有模擬缺陣；目前教練設定下的先發與守位。"
+            "取消「可上場」或指定「固定先發」後，會標出和名單未調整時的差別。"
+        )
     field_section(
         "roster_field",
         base,
@@ -591,7 +597,9 @@ def field_section(
         selection_mode="player",
         width="content",
     )
-    legend = [f"淡藍底：和{base_label}不同"]
+    legend = []
+    if (data["pills"]["state"] == "changed").any():
+        legend.append(f"淡藍底：和{base_label}不同")
     if not data["heads"].empty:
         legend.append("箭頭：移防")
     if not data["notes"].empty:

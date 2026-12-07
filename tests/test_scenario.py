@@ -412,11 +412,15 @@ def test_app_outage_shows_the_last_change():
     assert "排不滿時沒有缺陣代價" in note
 
 
-def test_app_roster_field_only_after_roster_changes():
-    """名單設定的球場圖：沒改可上場或固定先發時不畫；改了才畫，固定先發標「固定」。"""
+def test_app_roster_field_always_shows_and_marks_roster_changes():
+    """名單設定的球場圖一直顯示；改了可上場或固定先發才標出差別，固定先發標「固定」。"""
     at = app().run()
     heading = "今天名單的健康基準陣容"
-    assert heading not in [h.value for h in at.tabs[0].subheader]
+    assert heading in [h.value for h in at.tabs[0].subheader]
+    captions = [c.value for c in at.tabs[0].caption]
+    assert any(c.startswith("還沒有模擬缺陣；目前教練設定下的先發與守位") for c in captions)
+    assert not any("灰字：不可上場" in c or "固定：名單設定" in c for c in captions)
+    assert "點球員看資訊。" in captions  # 沒有變動時圖例不寫淡藍底
     at.session_state["roster_editor"] = {
         "edited_rows": {5: {"available": False}, 1: {"fixed": "C"}},
         "added_rows": [],
