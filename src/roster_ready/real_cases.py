@@ -222,13 +222,17 @@ def build(listed: ListedCase, games: list[Game]) -> Built:
             g
             for g in games
             if g.played_at.date() >= listed.absence_start
+            and g.played_at.year == listed.season  # 不跨到下一季
             and g.side(listed.team) is not None
             and _played(g)
         ),
         None,
     )
     if first is None:
-        return Built(listed, skipped=f"{listed.absence_start} 之後找不到 {listed.team} 的比賽")
+        return Built(
+            listed,
+            skipped=f"{listed.absence_start} 之後 {listed.season} 季找不到 {listed.team} 的比賽",
+        )
     if listed.absence_end is not None and first.played_at.date() > listed.absence_end:
         return Built(listed, skipped=f"傷停期間 {listed.team} 沒有比賽（第一場 {first.game_id}）")
     side = first.side(listed.team)

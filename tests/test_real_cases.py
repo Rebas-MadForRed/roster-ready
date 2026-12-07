@@ -172,6 +172,16 @@ def test_skips_when_no_game_inside_absence(tmp_path):
     assert "傷停期間" in built.skipped
 
 
+def test_does_not_cross_into_next_season(tmp_path):
+    games = write_games(
+        tmp_path,
+        [game(1, "2025-05-08", with_absent(HOME_NINE)), game(2, "2026-03-29", HOME_NINE)],
+    )
+    built = real_cases.build(listed(), games)
+    assert built.case is None
+    assert "2025 季找不到" in built.skipped
+
+
 def test_absent_player_in_first_game_is_an_error(tmp_path):
     games = write_games(
         tmp_path,

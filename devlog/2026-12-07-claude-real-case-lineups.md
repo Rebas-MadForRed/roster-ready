@@ -16,16 +16,16 @@
     - C 到 RF 取自對手第一個打席的 `fielderNames`。
     - DH 是先發打序中不在守備陣容（含投手）的那一位。
   - `absence_date`（資料截止日，不含當日）取傷停開始日。
-  - 還原不了就跳過並寫原因：2023–2024 沒有 `fielderNames`，傷停期間沒有比賽時也跳過。
+  - 還原不了就跳過並寫原因：2023–2024 沒有 `fielderNames`；傷停期間或該季剩下的日子沒有比賽時也跳過，不跨到下一季。
   - 缺陣球員出現在第一場先發時，視為日期有誤，報錯，不改用下一場。
 - `python -m roster_ready.real_cases`：
   - 預設讀 `data/raw/rebas/extracted`，寫 `data/processed/outage_cases.csv`（不進 Git）。
   - 會印出每案的九席。
-- `tests/test_real_cases.py`：13 個測試，比賽紀錄都是測試裡造的。
+- `tests/test_real_cases.py`：14 個測試，比賽紀錄都是測試裡造的。
 
 ## 驗證結果
 
-- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（741 passed）。
+- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（742 passed）。
 - 用本機 Rebas 資料跑 8 個案例：
   - 6 個寫出，2 個 2024 案例跳過（沒有 `fielderNames`）。
   - 輸出用 `backtest.load_cases` 讀回 6 個案例，沒有錯誤。
