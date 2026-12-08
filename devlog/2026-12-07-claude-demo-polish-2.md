@@ -1,7 +1,7 @@
 # 2026-12-07 決賽投影前的介面整理（第 2 批）
 
 - 作者：Claude Code
-- Branch／PR：`claude/demo-polish-2`／#47（疊在 #45 上）
+- Branch／PR：`claude/demo-polish-2`／#47
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
@@ -73,8 +73,8 @@
 ## 卡關與風險
 
 - 決賽投影機的實際解析度仍未知；這次以 1280×720、側欄展開檢查。
-- 這個 branch 疊在 `claude/demo-polish`（#45）上；#45 合併後要 rebase 到 main。
+- 原本疊在 #45 上；#45 合併後已 rebase 到 main（2026-12-08），只留第 2 批的 commit，內容沒變。
 
 ## 下一步
 
-- #45 合併後 rebase 到 main，PR base 改成 main。
+- 決賽投影機解析度確定後，用實際尺寸再檢查一次第一個畫面。
