@@ -145,11 +145,50 @@ def test_export_without_git_and_with_a_changed_algorithm(handoff_files, monkeypa
     assert first != second and first.exists()
 
 
-def test_git_provenance_reports_dirty_tree(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("status", "dirty"), [("", False), (" M module.py\n", True)])
+def test_git_provenance_counts_tracked_changes_only(tmp_path, monkeypatch, status, dirty):
     source = tmp_path / "defense_trust.py"
-    outputs = iter([f"{tmp_path.as_posix()}\nabc\n", "defense_trust.py\n", " M module.py\n"])
-    monkeypatch.setattr(defense_trust.subprocess, "check_output", lambda *a, **kw: next(outputs))
-    assert defense_trust.git_provenance(source) == ("abc", True)
+    outputs = iter([f"{tmp_path.as_posix()}\nabc\n", "defense_trust.py\n", status])
+    commands = []
+
+    def check_output(command, **kwargs):
+        commands.append(command)
+        return next(outputs)
+
+    monkeypatch.setattr(defense_trust.subprocess, "check_output", check_output)
+    assert defense_trust.git_provenance(source) == ("abc", dirty)
+    assert commands[-1] == ["git", "status", "--porcelain", "--untracked-files=no"]
+
+
+def test_offseason_export_requires_explicit_target_season(handoff_files):
+    tmp_path, fielding = handoff_files
+    cutoff = "2025-12-01"
+    meta_path = tmp_path / "artifacts/projections/model.meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["train_cutoff_date"] = cutoff
+    del meta["target_season"]
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="requires target_season"):
+        export(tmp_path, cutoff, "model", purpose="demo")
+    assert not (tmp_path / "artifacts/defense").exists()
+
+    fielding_fixture().assign(cutoff_date=cutoff, season=2025).to_parquet(
+        fielding.with_name(f"{cutoff}.parquet"), index=False
+    )
+    meta["target_season"] = 2026
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    exported, _ = export(tmp_path, cutoff, "model", purpose="demo")
+    assert exported.stem.startswith(f"trust-2026-demo-{cutoff}-")
+
+
+def test_existing_export_lock_reports_retry_path(tmp_path):
+    target = tmp_path / "trust-2026-test.parquet"
+    lock = tmp_path / f".{target.stem}.lock"
+    lock.mkdir()
+    with pytest.raises(FileExistsError, match="If no export is running") as error:
+        defense_trust.write_export(pd.DataFrame(), {}, target)
+    assert str(lock) in str(error.value)
+    assert lock.is_dir()
 
 
 def test_failed_publish_leaves_no_files_and_can_retry(handoff_files, monkeypatch):

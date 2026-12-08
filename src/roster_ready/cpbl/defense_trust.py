@@ -96,7 +96,9 @@ def git_provenance(source):
         subprocess.check_output(
             ["git", "ls-files", "--error-unmatch", "--", relative], cwd=root, **git_args
         )
-        status = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, **git_args)
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, **git_args
+        )
     except (OSError, ValueError, subprocess.CalledProcessError):
         return None, None
     return commit, bool(status.strip())
@@ -107,7 +109,13 @@ def write_export(scores, metadata, target):
     target_meta = target.with_suffix(".meta.json")
     target.parent.mkdir(parents=True, exist_ok=True)
     lock = target.parent / f".{target.stem}.lock"
-    lock.mkdir()
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise FileExistsError(
+            f"Defense export is locked at {lock}. Wait for the running export. "
+            "If no export is running, remove the stale lock directory and retry."
+        ) from exc
     try:
         if target.exists() or target_meta.exists():
             raise FileExistsError(f"Defense version already exists: {target.stem}")
@@ -158,13 +166,13 @@ def export(
         or meta["n_draws"] != 1
     ):
         raise ValueError("Projection metadata must match the model, cutoff, and fixed Marcel")
+    target_season = meta.get("target_season")
+    if type(target_season) is not int or not 1000 <= target_season <= 9999:
+        raise ValueError("Projection metadata requires target_season as a four-digit year")
     with fielding.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
         file.seek(0)
         table = pd.read_parquet(file)
-    target_season = meta.get("target_season", day.year)
-    if type(target_season) is not int or not 1000 <= target_season <= 9999:
-        raise ValueError("Projection target_season must be a four-digit year")
     seasons = tuple(seasons) if seasons is not None else None
     scores, groups = score_trust(
         table, cutoff, metric=metric, clip=clip, seasons=seasons, shrinkage_k=shrinkage_k
