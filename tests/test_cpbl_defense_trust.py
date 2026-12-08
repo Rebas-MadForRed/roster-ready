@@ -1,9 +1,13 @@
 import hashlib
 import json
+from math import log1p
+from pathlib import Path
+from statistics import mean, pstdev
 
 import pandas as pd
 import pytest
 
+from roster_ready.cpbl import defense_trust
 from roster_ready.cpbl.defense_trust import COLUMNS, export, score_trust
 
 CUTOFF = "2026-07-02"
@@ -49,25 +53,118 @@ def test_wrong_cutoff_or_future_season_is_rejected():
         score_trust(fielding_fixture().assign(season=2027), CUTOFF)
 
 
-def test_contract_paths_and_separate_demo_and_backtest_versions(tmp_path):
+def test_starts_selects_the_population_and_preserves_pa_in_sample_column():
+    fielding = fielding_fixture()
+    fielding.loc[fielding["player_id"].eq("c"), ["games", "starts"]] = 2
+    fielding.loc[fielding["player_id"].eq("b"), "starts"] = 0
+    scores, groups = score_trust(fielding, CUTOFF, metric="starts")
+    catcher = scores[scores["position"].eq("C")].set_index("player_id")
+    assert catcher["sample_pa"].to_dict() == {"a": 3, "c": 0}
+    assert catcher["score"].to_dict() == pytest.approx({"a": -1.0, "c": 1.0})
+    assert groups["C"]["observed_players"] == 2
+
+
+def test_explicit_seasons_and_shrinkage_match_manual_calculation():
+    fielding = fielding_fixture()
+    fielding.loc[fielding["player_id"].eq("c"), ["games", "pa_fielded"]] = [1, 5]
+    scores, groups = score_trust(fielding, CUTOFF, seasons=[2026], shrinkage_k=5)
+    catcher = scores[scores["position"].eq("C")].set_index("player_id")
+    assert catcher["sample_pa"].to_dict() == {"a": 2, "b": 15, "c": 5}
+    exposures = [2, 15, 5]
+    prior = mean(log1p(n) for n in exposures)
+    shrunk = [prior + n / (n + 5) * (log1p(n) - prior) for n in exposures]
+    expected = [(x - mean(shrunk)) / pstdev(shrunk) for x in shrunk]
+    assert catcher["score"].tolist() == pytest.approx(expected)
+    assert catcher["shrunk"].all()
+    assert not scores.loc[scores["position"].eq("SS"), "shrunk"].item()
+    assert groups["C"]["prior_mean_log_experience"] == pytest.approx(prior)
+    with pytest.raises(ValueError, match="seasons present"):
+        score_trust(fielding, CUTOFF, seasons=[2024])
+
+
+@pytest.fixture
+def handoff_files(tmp_path):
     fielding = tmp_path / "data/processed/fielding" / f"{CUTOFF}.parquet"
     projection = tmp_path / "artifacts/projections/model.parquet"
     fielding.parent.mkdir(parents=True)
     projection.parent.mkdir(parents=True)
     fielding_fixture().to_parquet(fielding, index=False)
     pd.DataFrame({"player_id": ["a"], "value_per_pa": [0.0]}).to_parquet(projection)
-    meta = dict(model_version="model", method="marcel", n_draws=1, train_cutoff_date=CUTOFF)
+    meta = dict(
+        model_version="model",
+        method="marcel",
+        n_draws=1,
+        train_cutoff_date=CUTOFF,
+        target_season=2026,
+    )
     projection.with_suffix(".meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return tmp_path, fielding
+
+
+def test_contract_paths_and_separate_demo_and_backtest_versions(handoff_files):
+    tmp_path, fielding = handoff_files
     demo, demo_meta = export(tmp_path, CUTOFF, "model", purpose="demo")
     backtest, _ = export(tmp_path, CUTOFF, "model", purpose="backtest")
     metadata = json.loads(demo_meta.read_text(encoding="utf-8"))
     frame = pd.read_parquet(demo)
     assert list(frame.columns) == COLUMNS and demo != backtest
+    assert demo.stem.startswith(f"trust-2026-demo-{CUTOFF}-")
+    assert backtest.stem.startswith(f"trust-2026-backtest-{CUTOFF}-")
     assert frame["defense_version"].unique().tolist() == [demo.stem]
     assert metadata["fielding_source"] == {
         "path": f"data/processed/fielding/{CUTOFF}.parquet",
         "sha256": hashlib.sha256(fielding.read_bytes()).hexdigest(),
     }
     assert metadata["cutoff_date"] == CUTOFF and metadata["model_version"] == "model"
+    assert metadata["method"]["sample_pa_column"] == "pa_fielded"
+    assert len(metadata["source_sha256"]) == 64
+    configured, configured_meta = export(
+        tmp_path, CUTOFF, "model", purpose="demo", metric="starts", seasons=[2026], shrinkage_k=5
+    )
+    assert configured != demo
+    configured_method = json.loads(configured_meta.read_text(encoding="utf-8"))["method"]
+    assert configured_method["metric"] == "starts"
+    assert configured_method["sample_pa_column"] == "pa_fielded"
+    assert configured_method["seasons"] == [2026] and configured_method["shrinkage"]["k"] == 5
     with pytest.raises(FileExistsError):
         export(tmp_path, CUTOFF, "model", purpose="demo")
+
+
+def test_export_without_git_and_with_a_changed_algorithm(handoff_files, monkeypatch):
+    tmp_path, _ = handoff_files
+
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(defense_trust.subprocess, "check_output", unavailable)
+    first, first_meta = export(tmp_path, CUTOFF, "model", purpose="demo")
+    first_metadata = json.loads(first_meta.read_text(encoding="utf-8"))
+    assert first_metadata["git_commit"] is None and first_metadata["git_dirty"] is None
+    monkeypatch.setattr(defense_trust, "ALGORITHM_VERSION", "test-algorithm")
+    second, _ = export(tmp_path, CUTOFF, "model", purpose="demo")
+    assert first != second and first.exists()
+
+
+def test_git_provenance_reports_dirty_tree(tmp_path, monkeypatch):
+    source = tmp_path / "defense_trust.py"
+    outputs = iter([f"{tmp_path.as_posix()}\nabc\n", "defense_trust.py\n", " M module.py\n"])
+    monkeypatch.setattr(defense_trust.subprocess, "check_output", lambda *a, **kw: next(outputs))
+    assert defense_trust.git_provenance(source) == ("abc", True)
+
+
+def test_failed_publish_leaves_no_files_and_can_retry(handoff_files, monkeypatch):
+    tmp_path, _ = handoff_files
+    original = Path.replace
+
+    def fail_parquet(self, target):
+        if target.suffix == ".parquet":
+            raise OSError("test write failure")
+        return original(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_parquet)
+        with pytest.raises(OSError, match="test write failure"):
+            export(tmp_path, CUTOFF, "model", purpose="demo")
+    assert not list((tmp_path / "artifacts/defense").iterdir())
+    parquet, meta = export(tmp_path, CUTOFF, "model", purpose="demo")
+    assert parquet.exists() and meta.exists()
