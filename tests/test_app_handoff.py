@@ -150,3 +150,22 @@ def test_same_session_resets_player_state_when_data_changes(monkeypatch, src):
     assert "FK004" not in absent_options(at)
     # 教練設定和資料無關，保留。
     assert at.segmented_control(key="level_C").value == "offense"
+
+
+def test_same_session_reorder_does_not_move_roster_edits(monkeypatch, src):
+    # Codex 審查：人數不變、只換順序時，列號編輯最容易對到別人。AppTest 的表格值不含編輯，
+    # 所以看編輯的效果：不可用的人會從缺陣選單消失。
+    at = run_app(monkeypatch, *source_args(src))
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"available": False}},  # 第 0 列是 FK001
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert "FK001" not in absent_options(at) and "FK015" in absent_options(at)
+    roster = pd.read_csv(src.roster, dtype=str, keep_default_na=False)
+    roster.iloc[::-1].to_csv(src.roster, index=False)  # 第 0 列變成 FK015
+    at.run()
+    assert not at.exception and not at.error
+    options = absent_options(at)
+    assert "FK001" in options and "FK015" in options
