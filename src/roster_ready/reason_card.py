@@ -280,11 +280,7 @@ def headline(expl: Explanation, names: Mapping[str, str]) -> str:
         return f"{who or '目前名單'}缺陣後九席排不滿，沒有推薦先發。"
     if not sc.absent:
         return "沒有選缺陣球員，以下說明健康基準的推薦。"
-    cost = expl.report.cost(weighted=True)
-    tail = (
-        f"{_batting_change(cost['batting_loss'])}（只計進攻）；守備偏好分 "
-        f"{signed(cost['preference_outage'] - cost['preference_healthy'])} 另列。"
-    )
+    tail = cost_text(expl.report.cost(weighted=True))
     changed = expl.changed
     if not changed:
         return f"{who}缺陣後陣容不變。" + tail
@@ -294,6 +290,14 @@ def headline(expl: Explanation, names: Mapping[str, str]) -> str:
     lead = f"{who}缺陣後，九個守位有 {len(changed)} 個換人（{where}）"
     lead += "：" + "、".join(parts) + "。" if parts else "。"
     return lead + tail
+
+
+def cost_text(cost: Mapping[str, float]) -> str:
+    """缺陣代價一句話（markdown）：進攻差距和守備偏好分變化分開列，不相加。"""
+    return (
+        f"{_batting_change(cost['batting_loss'])}（只計進攻）；守備偏好分 "
+        f"{signed(cost['preference_outage'] - cost['preference_healthy'])} 另列。"
+    )
 
 
 def _batting_change(loss: float) -> str:
@@ -336,13 +340,16 @@ def reason_text(card: Card, names: Mapping[str, str]) -> str:
     if zero_b and zero_p:
         return head + "進攻與守備偏好分都相同；兩套同分，依固定順序（球員編號）排他。"
     if abs(db + dp) <= sv.TOLERANCE:
-        return head + f"{gaps}，加權後兩套同分（差距在 τ 內）；依固定順序（球員編號）排他。"
+        return head + f"{gaps}，加權後兩套同分（差距在同分容差內）；依固定順序（球員編號）排他。"
     if db >= -sv.TOLERANCE and dp >= -sv.TOLERANCE:
         return head + gaps + ("，所以推他。" if zero_b or zero_p else "，兩項都不輸。")
     if db < 0:
+        # 偏好分的領先不是來自這個守位本身（例如 SS 設重打擊、權重 0，領先來自連帶移防的 2B），
+        # 就不說是這個守位的設定讓他上。
+        own = card.pick.preference - alt.side.preference
         why = (
             "連帶移防守位的守備偏好分差距比較大"
-            if card.pick.is_dh
+            if card.pick.is_dh or own <= sv.TOLERANCE
             else f"{pos} 設成「{coach.LEVEL_LABELS[card.level]}」"
         )
         return (

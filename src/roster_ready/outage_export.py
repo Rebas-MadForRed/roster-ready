@@ -27,6 +27,9 @@ SYNTHETIC_SOURCE = {
     "note": "合成示範資料，不是 Rebas Open Data，不附資料授權聲明。",
 }
 
+# 缺陣情境是假設還是實際發生過（#11：假設的雙人案例要在 demo 與匯出資料標明）。
+CASE_KINDS = {"hypothetical": "假設情境", "real": "真實缺陣案例"}
+
 
 def _result(result: SolveResult) -> dict:
     if result.infeasibility is not None:
@@ -43,8 +46,12 @@ def _result(result: SolveResult) -> dict:
     }
 
 
-def export_json(report: Report) -> str:
+def export_json(report: Report, case_kind: str = "hypothetical") -> str:
     inputs, scenario = report.inputs, report.scenario
+    if case_kind not in CASE_KINDS:
+        raise ValueError(f"case_kind 必須是 {'、'.join(CASE_KINDS)} 之一，收到 {case_kind!r}")
+    if inputs.is_fake and case_kind == "real":
+        raise ValueError("假資料的缺陣只能是假設情境")
     overrides = inputs.overrides
     payload = {
         "schema_version": 1,
@@ -73,6 +80,7 @@ def export_json(report: Report) -> str:
             "unavailable": scenario.unavailable,
             "fixed": dict(scenario.fixed),
             "absent": scenario.absent,
+            "case_kind": case_kind,
             "batting_unit": "runs per game relative to league average",
             "defense_preference_unit": "coach preference points",
         },
