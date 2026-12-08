@@ -21,6 +21,11 @@ def source_args(src: handoff.Source) -> list[str]:
     ]
 
 
+def absent_options(at: AppTest) -> list[str]:
+    """缺陣選單的選項（AppTest 給的是顯示文字「姓名（ID）」，取出 ID）。"""
+    return [o.rsplit("（", 1)[1].rstrip("）") for o in at.multiselect(key="absent").options]
+
+
 def run_app(monkeypatch, *args: str) -> AppTest:
     # `streamlit run app.py -- 參數` 時 sys.argv 是 [app.py, 參數…]。
     monkeypatch.setattr(sys, "argv", [str(APP), *args])
@@ -63,7 +68,7 @@ def test_app_starts_from_roster_status_and_fixed(monkeypatch, src):
     assert editor.at["FK002", "fixed"] == "C"
     assert (editor.drop(index="FK002")["fixed"] == "不固定").all()
     # 名單上不可用的人不能選成缺陣；固定先發照名單套用（平常 C 是假捕手甲）。
-    assert "FK005" not in at.multiselect(key="absent").options
+    assert "FK005" not in absent_options(at) and "FK004" in absent_options(at)
     lineup = next(d.value for d in at.dataframe if "缺陣後・加權" in d.value.columns)
     assert set(lineup.iloc[0]) == {"假捕手乙"}
 
@@ -107,3 +112,16 @@ def test_handoff_puts_defense_missing_into_inputs(src):
     # 理由卡讀 `Inputs.defense_missing` 判斷守備分數是不是以 0 代理。
     assert loaded.inputs.defense_missing == loaded.defense_missing
     assert loaded.defense_missing
+
+
+def test_app_reloads_when_handoff_files_change(monkeypatch, src):
+    # Codex 審查：快取不能只看參數；同一天改了名單檔，重新整理要讀到新名單。
+    args = source_args(src)
+    assert "FK005" in absent_options(run_app(monkeypatch, *args))
+    set_roster(src, "status", {"FK005": "unavailable"})
+    at = run_app(monkeypatch, *args)
+    assert not at.exception
+    assert "FK005" not in absent_options(at)
+    # 檔案改壞了也要重新檢查，不沿用舊結果。
+    src.roster.write_text("player_id\nFK001\n", encoding="utf-8")
+    assert any("缺少欄位" in e.value for e in run_app(monkeypatch, *args).error)

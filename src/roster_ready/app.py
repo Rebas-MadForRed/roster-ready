@@ -122,19 +122,61 @@ def data_source(argv: Sequence[str]) -> argparse.Namespace:
     return args
 
 
-@st.cache_data(show_spinner="讀取資料…")
+RULE_FILE = ROOT / "config/eligibility.toml"
+
+
+def file_stamp(source: handoff.Source) -> tuple[tuple[str, int, int] | None, ...]:
+    """交接檔與資格規則的（路徑, 修改時間, 大小）。放進快取條件，檔案改了就重新讀、重新檢查。"""
+    paths = (
+        source.players,
+        source.fielding,
+        source.projections,
+        source.projections_meta,
+        source.defense,
+        source.defense_meta,
+        source.roster,
+        source.overrides,
+        RULE_FILE,
+    )
+    stamps = []
+    for path in paths:
+        try:
+            st_ = path.stat()
+        except OSError:
+            stamps.append(None)
+            continue
+        stamps.append((str(path), st_.st_mtime_ns, st_.st_size))
+    return tuple(stamps)
+
+
 def load_data(argv: tuple[str, ...]) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str]]:
     """回傳（輸入, 名單檔的不可用球員, 名單檔的固定先發）。沒有參數時用假資料。"""
     args = data_source(argv)
     source = handoff.source_from_args(args)
     if source is None:
-        return scenario.fake_inputs(), (), {}
-    rule_file = ROOT / "config/eligibility.toml"
+        return _fake_data()
+    return _real_data(source, args.a, file_stamp(source))
+
+
+@st.cache_data(show_spinner="讀取資料…")
+def _fake_data() -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str]]:
+    return scenario.fake_inputs(), (), {}
+
+
+@st.cache_data(show_spinner="讀取資料…")
+def _real_data(
+    source: handoff.Source, a: float, stamp: tuple
+) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str]]:
+    """`stamp` 只當快取條件，函式裡不用：檔案變了 `stamp` 就不同，Streamlit 會重算。
+
+    名稱不能以底線開頭，否則 Streamlit 不把它算進快取條件。
+    """
+    del stamp
     try:
-        rule = eligibility.load_rule(rule_file)
+        rule = eligibility.load_rule(RULE_FILE)
     except Exception as e:
-        raise ValueError(f"讀不了資格規則 {rule_file}：{type(e).__name__}: {e}") from e
-    loaded = handoff.load(source, args.a, rule)
+        raise ValueError(f"讀不了資格規則 {RULE_FILE}：{type(e).__name__}: {e}") from e
+    loaded = handoff.load(source, a, rule)
     return loaded.inputs, loaded.unavailable, dict(loaded.fixed)
 
 
