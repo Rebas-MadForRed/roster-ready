@@ -163,17 +163,25 @@ class Comparison:
         return pd.DataFrame(rows)
 
 
+def assumption_flags(inputs: scenario.Inputs, cand: pd.Series) -> tuple[bool, bool]:
+    """（守位是否假設, 能力是否假設）。有模型預估就用模型；沒有時用候選人表填的值，算假設。"""
+    return (
+        bool(cand["positions_source"] == "assumed"),
+        str(cand["candidate_id"]) not in inputs.value_per_pa.index,
+    )
+
+
 def _with_candidate(
     inputs: scenario.Inputs, cand: pd.Series
 ) -> tuple[scenario.Inputs, CandidateInfo]:
     cid = str(cand["candidate_id"])
     if cid in inputs.roster:
         raise ValueError(f"候選人 {cid} 已在名單中")
-    assumed_pos = cand["positions_source"] == "assumed"
-    if cid in inputs.value_per_pa.index:
-        value, value_assumed = float(inputs.value_per_pa[cid]), False
+    assumed_pos, value_assumed = assumption_flags(inputs, cand)
+    if not value_assumed:
+        value = float(inputs.value_per_pa[cid])
     elif pd.notna(cand["value_per_pa"]):
-        value, value_assumed = float(cand["value_per_pa"]), True
+        value = float(cand["value_per_pa"])
     else:
         raise ValueError(f"候選人 {cid} 沒有 projections，也沒有填 value_per_pa；不補造預測")
 

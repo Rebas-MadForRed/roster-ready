@@ -191,6 +191,8 @@ def coach_sidebar(
 
 # --- 名單設定 ---
 
+NOT_FIXED = "不固定"  # 名單表「固定先發」的預設值；空值（None 或空字串）在表格上會顯示英文 None。
+
 
 def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str], list[str]]:
     """回傳（不可用球員, 固定先發, 衝突訊息）。有衝突時不求解，避免默默丟掉硬限制。"""
@@ -199,7 +201,7 @@ def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str]
     base = inputs.players[["player_id", "player_name"]].copy()
     base["value_per_game"] = inputs.value_per_pa.reindex(base["player_id"]).to_numpy() * inputs.a
     base["available"] = True
-    base["fixed"] = None
+    base["fixed"] = NOT_FIXED
     edited = st.data_editor(
         base,
         key="roster_editor",
@@ -211,17 +213,20 @@ def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str]
             "value_per_game": st.column_config.NumberColumn(
                 "進攻價值（每場得分）",
                 format="%+.3f",
-                help="a × value_per_pa，相對聯盟平均。",
+                help="模型預估的每場得分，相對聯盟平均。",
             ),
             "available": st.column_config.CheckboxColumn("可上場"),
             "fixed": st.column_config.SelectboxColumn(
-                "固定先發", options=list(POSITIONS), help="指定此人一定守這個位置。"
+                "固定先發",
+                options=[NOT_FIXED, *POSITIONS],
+                required=True,
+                help="指定此人一定守這個位置。",
             ),
         },
         width="stretch",
     )
     unavailable = tuple(edited.loc[~edited["available"], "player_id"])
-    fixed_rows = edited.dropna(subset=["fixed"])
+    fixed_rows = edited[edited["fixed"].fillna(NOT_FIXED) != NOT_FIXED]
     fixed: dict[str, str] = {}
     conflicts: list[str] = []
     for pid, pos in zip(fixed_rows["player_id"], fixed_rows["fixed"], strict=True):
@@ -376,6 +381,11 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario, case_kind: str) 
 
     cost = report.cost(weighted=True)
     pure_cost = report.cost(weighted=False)
+    if sc.absent:
+        who = "、".join(names[p] for p in sc.absent)
+        st.container(key="outage_cost").markdown(
+            f"{who}缺陣後，照目前教練設定排：{reason_card.cost_text(cost)}"
+        )
     st.caption("缺陣後每場得分（相對聯盟平均）；下方小字是相較健康基準的變化。")
     m1, m2, m3 = st.columns(3)
     m1.metric(
@@ -383,7 +393,7 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario, case_kind: str) 
         f"{cost['batting_outage']:+.3f}",
         delta=f"{-cost['batting_loss']:+.3f} 每場",
         delta_color="off",
-        help="只計進攻：九人 a × value_per_pa 加總，相對聯盟平均。固定 Marcel 沒有可信區間。",
+        help="只計進攻：九人每場得分加總，相對聯盟平均。固定 Marcel 是點估計，沒有可信區間。",
     )
     m2.metric(
         "進攻・純打擊",
@@ -397,7 +407,7 @@ def outage_body(inputs: scenario.Inputs, sc: scenario.Scenario, case_kind: str) 
         f"{cost['preference_outage']:+.3f}",
         delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f}",
         delta_color="off",
-        help="w × 守備信任分數，代表教練偏好，不是預估少失分；不和進攻相加。",
+        help="守備重視權重 × 守備信任分數，代表教練偏好，不是預估少失分；不和進攻相加。",
     )
 
     # 球場圖固定 600px 寬；空間不夠時移防鏈自動換到下一行，不壓縮球場圖
@@ -654,8 +664,8 @@ def flip_section(report: scenario.Report) -> None:
     )
     result = report.flips(pos)
     st.caption(
-        f"掃描 {pos} 權重 0 到 {high:g}（重守備的兩倍）。只列出差距超過 τ = {sv.TOLERANCE:g} "
-        "每場得分的翻轉；只重新求解，不重跑模型。"
+        f"掃描 {pos} 權重 0 到 {high:g}（重守備的兩倍）；只重新求解，不重跑模型。",
+        help=f"差距在 {sv.TOLERANCE:g} 每場得分以內視為同分，不列為翻轉。",
     )
     marks = {scale.weights[lv]: coach.LEVEL_LABELS[lv] for lv in coach.LEVELS}
     rows = []
@@ -699,12 +709,16 @@ def flip_section(report: scenario.Report) -> None:
 
 
 def candidate_label(info: reinforcement.CandidateInfo) -> str:
+    return source_label(info.name, info.candidate_id, info.positions_assumed, info.value_assumed)
+
+
+def source_label(name: str, cid: str, positions_assumed: bool, value_assumed: bool) -> str:
     tags = []
-    if info.positions_assumed:
+    if positions_assumed:
         tags.append("守位假設")
-    if info.value_assumed:
+    if value_assumed:
         tags.append("能力假設")
-    return f"{info.name}（{info.candidate_id}）" + (f"〔{'、'.join(tags)}〕" if tags else "")
+    return f"{name}（{cid}）" + (f"〔{'、'.join(tags)}〕" if tags else "")
 
 
 def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
@@ -716,11 +730,19 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     who = "、".join(names[p] for p in sc.absent) or "（未選缺陣球員，與健康名單比較）"
     st.caption(f"情境沿用「缺陣測試」與側欄設定。缺陣：{who}。每位候選人分別加入名單後重新求解。")
 
+    labels = {
+        str(row["candidate_id"]): source_label(
+            str(row["name"]),
+            str(row["candidate_id"]),
+            *reinforcement.assumption_flags(inputs, row),
+        )
+        for _, row in table.iterrows()
+    }
     chosen = st.multiselect(
         "比較哪些候選人",
         list(table["candidate_id"]),
         default=list(table["candidate_id"]),
-        format_func=lambda c: f"{table.set_index('candidate_id').at[c, 'name']}（{c}）",
+        format_func=labels.__getitem__,
         key="candidates",
         # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。
         persist_state="page",
@@ -813,6 +835,13 @@ def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
                 "移防人數": r["moves"],
             }
         )
+    if weighted:
+        st.caption(
+            "依目前教練設定（加權）的配置分數排序。★ 是配置分數最高的選項，"
+            "不一定是進攻回升最多的人。"
+        )
+    else:
+        st.caption("顯示純打擊排出的陣容；順序沿用加權配置分數的排名，方便和加權結果對照。")
     frame = pd.DataFrame(rows)
     best = next((i for i, o in enumerate(result.options, start=1) if o.feasible), None)
     if best is not None and weighted:
@@ -832,13 +861,10 @@ def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
             "守備偏好分": number,
         },
     )
-    if weighted:
-        st.caption(
-            "依目前教練設定的配置分數排序，★ 為最高。進攻只計 a × value_per_pa（每場得分）；"
-            "守備偏好分是教練偏好，不是少失分，不和進攻相加。"
-        )
-    else:
-        st.caption("純打擊：只看進攻排出的陣容；排序仍依加權配置分數，方便和上面對照。")
+    st.caption(
+        "進攻是每場得分（相對聯盟平均），只計進攻。「相較不補強」正數表示進攻回升；"
+        "「距健康基準」正數表示還差多少。守備偏好分是教練偏好，不是少失分，不和進攻相加。"
+    )
 
 
 def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:

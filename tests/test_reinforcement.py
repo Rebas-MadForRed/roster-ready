@@ -250,6 +250,66 @@ def test_app_reinforcement_tab_ranks_and_tags(inputs, scale):
     assert any("假二軍游擊 先發守 SS" in s.value for s in at.success)
 
 
+def test_app_candidate_picker_shows_assumption_tags(inputs):
+    """候選人多選本身就標出「假設」，不必等到比較表才看到。和比較表用同一套標籤。"""
+    at = app().run()
+    options = at.multiselect(key="candidates").options
+    table = rf.validate_candidates(inputs.candidates)
+    for _, row in table.iterrows():
+        positions_assumed, value_assumed = rf.assumption_flags(inputs, row)
+        label = next(o for o in options if f"（{row['candidate_id']}）" in o)
+        assert ("守位假設" in label) == positions_assumed
+        assert ("能力假設" in label) == value_assumed
+    assert any("〔守位假設、能力假設〕" in o for o in options)
+    assert any(o == "假二軍游擊（FK101）" for o in options)
+
+
+def _in_order(node) -> list:
+    """依畫面順序展開 AppTest 元素樹。"""
+    out = []
+    for child in getattr(node, "children", {}).values():
+        out.append(child)
+        out.extend(_in_order(child))
+    return out
+
+
+def test_app_star_is_explained_above_the_table():
+    """★ 依加權配置分數，不一定是進攻回升最多：說明放在比較表上方，畫面不出現程式變數名。"""
+    at = app().run()
+    elements = _in_order(at.tabs[2])
+    star = next(
+        i
+        for i, e in enumerate(elements)
+        if type(e).__name__ == "Caption" and "★ 是配置分數最高的選項" in e.value
+    )
+    table = next(
+        i
+        for i, e in enumerate(elements)
+        if type(e).__name__ == "Dataframe" and "相較不補強" in e.value.columns
+    )
+    assert star < table
+    assert "不一定是進攻回升最多" in elements[star].value
+    assert not any("value_per_pa" in c.value for c in at.caption)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        # 有紀錄守位、有模型預估：都不是假設
+        (("FK101", "甲", "SS", "record", None, ""), (False, False)),
+        # 有模型預估時，候選人表填的值不用，能力不算假設
+        (("FK101", "甲", "SS", "assumed", 0.5, ""), (True, False)),
+        # 沒有模型預估，只有候選人表填的值：能力假設
+        (("X-9", "乙", "SS", "record", 0.01, ""), (False, True)),
+        # 兩者都沒有：旗標仍是能力假設；求解時報錯，見 test_missing_projection_...
+        (("X-9", "丙", "SS", "assumed", None, ""), (True, True)),
+    ],
+)
+def test_assumption_flags(inputs, row, expected):
+    cand = rf.validate_candidates(candidates(row)).iloc[0]
+    assert rf.assumption_flags(inputs, cand) == expected
+
+
 def test_app_detail_explains_a_bench_candidate():
     at = app().run()
     at.selectbox(key="example").select("example_offense").run()

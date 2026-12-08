@@ -155,6 +155,56 @@ def test_app_default_view_runs():
     ]
 
 
+def test_app_outage_states_the_cost_in_one_sentence(inputs, scale):
+    """缺陣頁指標卡上方用一句話寫代價：和結果說明同一句（只計進攻，偏好分另列）。"""
+    at = app().run()
+    cost = scenario.run(
+        inputs, scenario.Scenario(levels("example_balanced"), scale, absent=("FK005",))
+    ).cost()
+    sentence = [m.value for m in at.markdown if "照目前教練設定排" in m.value]
+    assert sentence == [
+        f"假游擊缺陣後，照目前教練設定排：每場少打 **{cost['batting_loss']:.3f}** 分（只計進攻）；"
+        f"守備偏好分 {cost['preference_outage'] - cost['preference_healthy']:+.3f} 另列。".replace(
+            "-", "−"
+        )
+    ]
+    # 沒有選缺陣球員時不寫這句
+    at.multiselect(key="absent").set_value([]).run()
+    assert not any("照目前教練設定排" in m.value for m in at.markdown)
+
+
+def test_app_has_no_code_names_on_screen():
+    """畫面文字不出現程式變數名或數學符號（投影給教練看）；細節留在 tooltip。"""
+    at = app().run()
+    visible = [c.value for c in at.caption] + [m.value for m in at.markdown]
+    for word in ("value_per_pa", "τ", "a ×", "w ×"):
+        assert not any(word in text for text in visible), word
+
+
+def test_app_fixed_starter_defaults_to_not_fixed_and_can_be_cleared():
+    """固定先發預設「不固定」，不是 None；設了再改回不固定就不算固定，留下的固定先發照樣生效。"""
+    at = app().run()
+    editor = next(d for d in at.dataframe if "fixed" in d.value.columns)
+    assert (editor.value["fixed"] == "不固定").all()
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"fixed": "C"}, 1: {"fixed": "C"}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert any("固定先發衝突" in e.value for e in at.error)
+    # 把 FK001 改回不固定，只留 FK002（假捕手乙）固定守 C：平常 C 是假捕手甲。
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"fixed": "不固定"}, 1: {"fixed": "C"}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert not at.exception and not at.error and at.metric
+    lineup = next(d.value for d in at.dataframe if "缺陣後・加權" in d.value.columns)
+    assert set(lineup.iloc[0]) == {"假捕手乙"}
+
+
 def test_double_absence_download(inputs, scale):
     at = app().run()
     for absent, feasible in [(("FK002", "FK005"), True), (("FK001", "FK002"), False)]:
