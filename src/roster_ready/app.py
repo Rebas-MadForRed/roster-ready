@@ -1,6 +1,14 @@
 """陣容有備 Streamlit 介面。
 
-啟動：`uv run streamlit run src/roster_ready/app.py`
+啟動：
+
+- 假資料：`uv run streamlit run src/roster_ready/app.py`
+- 真實交接檔（參數和 `python -m roster_ready.outage` 相同，見 `handoff.py`）：
+
+      uv run streamlit run src/roster_ready/app.py -- --team <team_id> --as-of <YYYY-MM-DD> \
+          --cutoff <YYYY-MM-DD> --model-version <v> --defense-version <v> --a <a>
+
+  名單檔的「不可用」與「固定先發」是名單設定的初始值，畫面上仍可改。
 
 四個畫面：名單設定、缺陣測試（含純打擊／加權並列、球場圖與翻轉區間）、補強比較、結果說明（理由卡，#23）。
 點球場圖上的球員會開球員資訊視窗。計算都在 `scenario.py`、`reinforcement.py`、`reason_card.py`、
@@ -10,8 +18,11 @@
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import html
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -21,7 +32,9 @@ from roster_ready import (
     changes,
     charts,
     coach,
+    eligibility,
     fake_data,
+    handoff,
     player,
     reason_card,
     reinforcement,
@@ -84,9 +97,45 @@ BASIS_MARKS = {
 }
 
 
-@st.cache_data
-def load_inputs() -> scenario.Inputs:
-    return scenario.fake_inputs()
+def data_argv(argv: Sequence[str] | None = None) -> tuple[str, ...]:
+    """`streamlit run app.py -- 參數` 的參數。
+
+    不是從 streamlit 啟動（例如 pytest 的 AppTest，`sys.argv` 是 pytest 的）時沒有參數。
+    """
+    argv = sys.argv if argv is None else argv
+    if not argv or Path(argv[0]).name != Path(__file__).name:
+        return ()
+    return tuple(argv[1:])
+
+
+def data_source(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="streamlit run src/roster_ready/app.py --", exit_on_error=False
+    )
+    handoff.add_source_arguments(parser, ROOT)
+    try:
+        args, unknown = parser.parse_known_args(list(argv))
+    except argparse.ArgumentError as e:
+        raise ValueError(f"參數不對：{e}") from e
+    if unknown:
+        raise ValueError(f"看不懂的參數 {unknown}")
+    return args
+
+
+@st.cache_data(show_spinner="讀取資料…")
+def load_data(argv: tuple[str, ...]) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str]]:
+    """回傳（輸入, 名單檔的不可用球員, 名單檔的固定先發）。沒有參數時用假資料。"""
+    args = data_source(argv)
+    source = handoff.source_from_args(args)
+    if source is None:
+        return scenario.fake_inputs(), (), {}
+    rule_file = ROOT / "config/eligibility.toml"
+    try:
+        rule = eligibility.load_rule(rule_file)
+    except Exception as e:
+        raise ValueError(f"讀不了資格規則 {rule_file}：{type(e).__name__}: {e}") from e
+    loaded = handoff.load(source, args.a, rule)
+    return loaded.inputs, loaded.unavailable, dict(loaded.fixed)
 
 
 @st.cache_data
@@ -205,14 +254,22 @@ def coach_sidebar(
 NOT_FIXED = "不固定"  # 名單表「固定先發」的預設值；空值（None 或空字串）在表格上會顯示英文 None。
 
 
-def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str], list[str]]:
-    """回傳（不可用球員, 固定先發, 衝突訊息）。有衝突時不求解，避免默默丟掉硬限制。"""
+def roster_tab(
+    inputs: scenario.Inputs,
+    listed_unavailable: tuple[str, ...] = (),
+    listed_fixed: dict[str, str] | None = None,
+) -> tuple[tuple[str, ...], dict[str, str], list[str]]:
+    """回傳（不可用球員, 固定先發, 衝突訊息）。有衝突時不求解，避免默默丟掉硬限制。
+
+    `listed_unavailable`、`listed_fixed` 是名單檔上的狀態，當作表格的初始值。
+    """
     st.subheader("今天的名單")
     st.caption("取消勾選「可上場」表示當天不可用（傷病、輪休）；健康基準與缺陣測試都會套用。")
     base = inputs.players[["player_id", "player_name"]].copy()
     base["value_per_game"] = inputs.value_per_pa.reindex(base["player_id"]).to_numpy() * inputs.a
-    base["available"] = True
-    base["fixed"] = NOT_FIXED
+    base["available"] = ~base["player_id"].isin(listed_unavailable)
+    fixed_at = {pid: pos for pos, pid in (listed_fixed or {}).items()}
+    base["fixed"] = [fixed_at.get(pid, NOT_FIXED) for pid in base["player_id"]]
     edited = st.data_editor(
         base,
         key="roster_editor",
@@ -1231,18 +1288,24 @@ def full_notes(expl: reason_card.Explanation, names: dict[str, str]) -> list[str
 def main() -> None:
     st.set_page_config(page_title="陣容有備 Roster Ready", page_icon="⚾", layout="wide")
     st.html(f"<style>{THEME_CSS.read_text(encoding='utf-8')}</style>")
-    inputs = load_inputs()
+    try:
+        inputs, listed_unavailable, listed_fixed = load_data(data_argv())
+    except ValueError as e:  # HandoffError 也是 ValueError；設定檔讀不了也回報，不丟 traceback
+        st.error(f"讀不了資料：{e}", icon=ICON_ERROR)
+        st.stop()
     scale, settings = load_settings()
     if inputs.is_fake:
         st.warning(f"目前使用{inputs.label}，球員與數字都不是真實資料。", icon=":material/science:")
     levels, gates = coach_sidebar(scale, settings)
+    if not inputs.is_fake:
+        st.sidebar.caption(f"資料：{inputs.label}")
     # 假資料不是 Rebas Open Data，不宣稱授權；文字和匯出的 JSON 一致（#38）。
     st.sidebar.caption(SYNTHETIC_SOURCE["note"] if inputs.is_fake else REBAS_SOURCE["attribution"])
 
     roster, outage, reinforce, explain = st.tabs(["名單設定", "缺陣測試", "補強比較", "結果說明"])
     with roster:
         page_head("roster", "名單設定", "今天誰能上、誰固定先發，以及每個人過去守過哪些位置。")
-        unavailable, fixed, conflicts = roster_tab(inputs)
+        unavailable, fixed, conflicts = roster_tab(inputs, listed_unavailable, listed_fixed)
     with outage:
         page_head("outage", "缺陣測試", "少了誰，誰補上，每場少打多少分。")
     with reinforce:

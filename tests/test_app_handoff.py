@@ -1,0 +1,109 @@
+"""Streamlit 介面讀真實交接檔（#11：接上 CPBL 名單）。交接檔用 `handoff.write_fake` 寫出。"""
+
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from roster_ready import eligibility, fake_data, handoff
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "src/roster_ready/app.py"
+
+
+def source_args(src: handoff.Source) -> list[str]:
+    return [
+        *["--root", str(src.root), "--team", src.team_id, "--as-of", src.as_of_date],
+        *["--cutoff", src.cutoff_date, "--model-version", src.model_version],
+        *["--defense-version", src.defense_version, "--a", str(fake_data.FAKE_PA_PER_GAME)],
+    ]
+
+
+def run_app(monkeypatch, *args: str) -> AppTest:
+    # `streamlit run app.py -- 參數` 時 sys.argv 是 [app.py, 參數…]。
+    monkeypatch.setattr(sys, "argv", [str(APP), *args])
+    return AppTest.from_file(str(APP), default_timeout=60).run()
+
+
+@pytest.fixture
+def src(tmp_path):
+    return handoff.write_fake(tmp_path)
+
+
+def set_roster(src: handoff.Source, column: str, values: dict[str, str]) -> None:
+    roster = pd.read_csv(src.roster, dtype=str, keep_default_na=False)
+    pairs = zip(roster["player_id"], roster[column], strict=True)
+    roster[column] = [values.get(p, old) for p, old in pairs]
+    roster.to_csv(src.roster, index=False)
+
+
+def test_app_reads_handoff_files(monkeypatch, src):
+    at = run_app(monkeypatch, *source_args(src))
+    assert not at.exception and not at.error
+    # 不是假資料：沒有假資料警告，側欄寫出資料來源與 Rebas 授權，情境種類可以選真實。
+    assert not any("假資料" in w.value for w in at.warning)
+    sidebar = " ".join(c.value for c in at.sidebar.caption)
+    assert f"資料：FAKE1 名單 {src.as_of_date}（資料截止 {src.cutoff_date}" in sidebar
+    assert "ODC-By 1.0" in sidebar
+    assert not at.segmented_control(key="case_kind").disabled
+    assert at.metric
+
+
+def test_app_starts_from_roster_status_and_fixed(monkeypatch, src):
+    set_roster(src, "status", {"FK005": "unavailable"})
+    set_roster(src, "fixed_position", {"FK002": "C"})
+    at = run_app(monkeypatch, *source_args(src))
+    assert not at.exception and not at.error
+    editor = next(d for d in at.dataframe if "fixed" in d.value.columns).value.set_index(
+        "player_id"
+    )
+    assert not editor.at["FK005", "available"] and editor["available"].sum() == len(editor) - 1
+    assert editor.at["FK002", "fixed"] == "C"
+    assert (editor.drop(index="FK002")["fixed"] == "不固定").all()
+    # 名單上不可用的人不能選成缺陣；固定先發照名單套用（平常 C 是假捕手甲）。
+    assert "FK005" not in at.multiselect(key="absent").options
+    lineup = next(d.value for d in at.dataframe if "缺陣後・加權" in d.value.columns)
+    assert set(lineup.iloc[0]) == {"假捕手乙"}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (["--model-version", "typo"], "找不到交接檔"),
+        (["--a", "abc"], "參數不對"),
+        (["--bogus", "1"], "看不懂的參數"),
+    ],
+)
+def test_app_reports_unreadable_data(monkeypatch, src, change, message):
+    args = source_args(src)
+    if change[0] in args:
+        args[args.index(change[0]) + 1] = change[1]
+    else:
+        args += change
+    at = run_app(monkeypatch, *args)
+    assert not at.exception
+    assert any(message in e.value for e in at.error)
+    assert not at.metric
+
+
+def test_app_partial_arguments(monkeypatch, src):
+    at = run_app(monkeypatch, "--team", src.team_id)
+    assert any("真實資料還需要 --as-of --cutoff" in e.value for e in at.error)
+
+
+def test_app_without_arguments_uses_fake_data(monkeypatch):
+    # pytest 自己的參數不能被當成 app 參數：只有 sys.argv[0] 是 app.py 時才讀。
+    monkeypatch.setattr(sys, "argv", ["pytest", "-q", "--team", "X"])
+    at = AppTest.from_file(str(APP), default_timeout=60).run()
+    assert not at.exception and not at.error
+    assert any("假資料" in w.value for w in at.warning)
+
+
+def test_handoff_puts_defense_missing_into_inputs(src):
+    rule = eligibility.load_rule(ROOT / "config/eligibility.toml")
+    loaded = handoff.load(src, fake_data.FAKE_PA_PER_GAME, rule)
+    # 理由卡讀 `Inputs.defense_missing` 判斷守備分數是不是以 0 代理。
+    assert loaded.inputs.defense_missing == loaded.defense_missing
+    assert loaded.defense_missing
