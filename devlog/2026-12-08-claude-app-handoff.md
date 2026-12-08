@@ -18,17 +18,19 @@
   - 側欄寫出資料來源（球隊、名單日期、截止日、版本）與 Rebas Open Data 授權。
   - 讀不了資料（缺檔、交接檢查不過、參數不齊或打錯）時，畫面顯示錯誤訊息並停止，不丟 traceback。
   - 讀進來的資料有快取，快取條件包含交接檔與資格規則的修改時間和大小：改了名單檔，重新整理就會重讀、重新檢查。
+  - 同一個 session 裡資料改了，就清掉依球員的畫面狀態（名單表的編輯、缺陣選擇、上次的缺陣比較等），只保留教練設定與情境種類。
 - `handoff.load` 把 `defense_missing` 放進 `Inputs`。理由卡靠 `Inputs.defense_missing` 判斷守備分數是不是以 0 代理；以前交接檔讀進來時沒有這份清單，真實資料的理由卡會把代理的 0 當成真的分數。
 - 交接檔參數改由 `handoff.add_source_arguments`、`handoff.source_from_args` 提供，缺陣 CLI 和 app 共用。
 
 ## 驗證結果
 
-- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（778 passed）。
-- 新增 `tests/test_app_handoff.py`（9 個）：AppTest 帶參數讀 `handoff.write_fake` 寫出的交接檔。
+- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（779 passed）。
+- 新增 `tests/test_app_handoff.py`（10 個）：AppTest 帶參數讀 `handoff.write_fake` 寫出的交接檔。
   - 名單狀態與固定先發會當成初始值。
   - 缺檔、參數打錯、參數不齊時顯示錯誤。
   - pytest 自己的參數不會被當成 app 參數。
   - 參數不變、名單檔改了，重新跑會讀到新名單；檔案改壞會顯示錯誤。
+  - 同一個 session 裡名單檔換順序、少一人：舊編輯不會套到別人，舊的缺陣比較不會出錯，教練設定保留。
 - 本機用假交接檔啟動（一人標不可用），在瀏覽器確認：
   - 名單表的初始值正確；
   - 側欄有資料來源與授權；
@@ -47,6 +49,7 @@
 ## Codex review
 
 - P2：快取只看參數，同一天改了名單檔，重新整理仍是舊名單（可能推薦已不可用的球員），改壞的檔案也不會重新檢查。已把交接檔與資格規則的修改時間和大小放進快取條件，並加測試；拿掉修正時測試會失敗。
+- 第二輪 P2（兩個）：同一個 session 裡重讀名單後，舊的缺陣比較用舊 ID 查新名單會出錯；名單表的編輯以列號記住，名單換順序後會套到別人。已在資料版本改變時清掉依球員的畫面狀態（保留教練設定與情境種類），並加同一 session 連續執行的測試。
 - 順帶修正：測試裡「不可用的人不在缺陣選單」的檢查原本比的是顯示文字，永遠成立；改成取出 ID 再比。
 
 ## 卡關與風險

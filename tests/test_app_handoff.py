@@ -125,3 +125,28 @@ def test_app_reloads_when_handoff_files_change(monkeypatch, src):
     # 檔案改壞了也要重新檢查，不沿用舊結果。
     src.roster.write_text("player_id\nFK001\n", encoding="utf-8")
     assert any("缺少欄位" in e.value for e in run_app(monkeypatch, *args).error)
+
+
+def test_same_session_resets_player_state_when_data_changes(monkeypatch, src):
+    # Codex 審查：同一個 session 裡名單檔改了，舊的編輯與缺陣比較不能套到新名單上。
+    at = run_app(monkeypatch, *source_args(src))
+    at.segmented_control(key="level_C").set_value("offense")
+    at.multiselect(key="absent").set_value(["FK005"]).run()
+    at.multiselect(key="absent").set_value(["FK004"]).run()  # 留下「上次的缺陣比較」
+    at.session_state["roster_editor"] = {
+        "edited_rows": {0: {"available": False}},
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run()
+    assert not at.exception
+    # 名單檔換順序、拿掉 FK004：舊的列號編輯會對到別人，舊的缺陣比較會查不到人。
+    roster = pd.read_csv(src.roster, dtype=str, keep_default_na=False)
+    roster[roster["player_id"] != "FK004"].iloc[::-1].to_csv(src.roster, index=False)
+    at.run()
+    assert not at.exception and not at.error
+    editor = next(d for d in at.dataframe if "fixed" in d.value.columns).value
+    assert editor["available"].all()  # 名單檔沒有人不可用；舊編輯沒有套到別人
+    assert "FK004" not in absent_options(at)
+    # 教練設定和資料無關，保留。
+    assert at.segmented_control(key="level_C").value == "offense"

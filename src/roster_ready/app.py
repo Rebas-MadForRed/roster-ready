@@ -149,13 +149,37 @@ def file_stamp(source: handoff.Source) -> tuple[tuple[str, int, int] | None, ...
     return tuple(stamps)
 
 
-def load_data(argv: tuple[str, ...]) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str]]:
-    """回傳（輸入, 名單檔的不可用球員, 名單檔的固定先發）。沒有參數時用假資料。"""
+def load_data(
+    argv: tuple[str, ...],
+) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str], tuple]:
+    """回傳（輸入, 名單檔的不可用球員, 名單檔的固定先發, 資料版本）。沒有參數時用假資料。
+
+    資料版本是參數加上檔案的修改時間與大小；版本變了，`reset_player_state` 清掉舊名單的畫面狀態。
+    """
     args = data_source(argv)
     source = handoff.source_from_args(args)
     if source is None:
-        return _fake_data()
-    return _real_data(source, args.a, file_stamp(source))
+        return (*_fake_data(), ("fake",))
+    stamp = file_stamp(source)
+    return (*_real_data(source, args.a, stamp), (argv, stamp))
+
+
+# 教練設定與情境種類和名單無關，換資料時保留；其他畫面狀態（名單表的編輯、缺陣選擇、
+# 上次的缺陣比較、球員視窗、球場圖選取等）都依球員，換資料時清掉。
+KEEP_ON_NEW_DATA = ("level_", "gate_", "example", "case_kind", "data_version")
+
+
+def reset_player_state(version: tuple) -> None:
+    """同一個 session 裡資料改了（例如名單檔更新）就清掉依球員的畫面狀態。
+
+    名單表的編輯以列號記住，舊的缺陣比較存的是舊名單的 ID；沿用會套到別人或查不到人。
+    """
+    previous = st.session_state.get("data_version")
+    if previous is not None and previous != version:
+        for key in list(st.session_state):
+            if not str(key).startswith(KEEP_ON_NEW_DATA):
+                del st.session_state[key]
+    st.session_state["data_version"] = version
 
 
 @st.cache_data(show_spinner="讀取資料…")
@@ -1331,10 +1355,11 @@ def main() -> None:
     st.set_page_config(page_title="陣容有備 Roster Ready", page_icon="⚾", layout="wide")
     st.html(f"<style>{THEME_CSS.read_text(encoding='utf-8')}</style>")
     try:
-        inputs, listed_unavailable, listed_fixed = load_data(data_argv())
+        inputs, listed_unavailable, listed_fixed, version = load_data(data_argv())
     except ValueError as e:  # HandoffError 也是 ValueError；設定檔讀不了也回報，不丟 traceback
         st.error(f"讀不了資料：{e}", icon=ICON_ERROR)
         st.stop()
+    reset_player_state(version)
     scale, settings = load_settings()
     if inputs.is_fake:
         st.warning(f"目前使用{inputs.label}，球員與數字都不是真實資料。", icon=":material/science:")
