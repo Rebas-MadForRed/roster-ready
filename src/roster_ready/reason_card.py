@@ -340,13 +340,16 @@ def reason_text(card: Card, names: Mapping[str, str]) -> str:
     if zero_b and zero_p:
         return head + "進攻與守備偏好分都相同；兩套同分，依固定順序（球員編號）排他。"
     if abs(db + dp) <= sv.TOLERANCE:
-        return head + f"{gaps}，加權後兩套同分（差距在 τ 內）；依固定順序（球員編號）排他。"
+        return head + f"{gaps}，加權後兩套同分（差距在同分容差內）；依固定順序（球員編號）排他。"
     if db >= -sv.TOLERANCE and dp >= -sv.TOLERANCE:
         return head + gaps + ("，所以推他。" if zero_b or zero_p else "，兩項都不輸。")
     if db < 0:
+        # 偏好分的領先不是來自這個守位本身（例如 SS 設重打擊、權重 0，領先來自連帶移防的 2B），
+        # 就不說是這個守位的設定讓他上。
+        own = card.pick.preference - alt.side.preference
         why = (
             "連帶移防守位的守備偏好分差距比較大"
-            if card.pick.is_dh
+            if card.pick.is_dh or own <= sv.TOLERANCE
             else f"{pos} 設成「{coach.LEVEL_LABELS[card.level]}」"
         )
         return (

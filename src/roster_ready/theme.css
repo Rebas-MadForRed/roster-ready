@@ -29,8 +29,9 @@
 [data-testid="stMainBlockContainer"] {
   max-width: 1240px;
   padding-top: 5rem; /* 讓出頂端 3.75rem 的 Streamlit 標頭，否則假資料提示的上緣會被蓋住 */
-  padding-left: 3rem;
-  padding-right: 3rem;
+  /* 1280 寬投影時，球場圖（520）和旁邊的說明欄（300）要排得進同一行 */
+  padding-left: 2rem;
+  padding-right: 2rem;
   letter-spacing: -0.01em;
 }
 [data-testid="stCaptionContainer"],
@@ -51,8 +52,18 @@ h3 {
   letter-spacing: -0.025em;
   padding: 0.125rem 0 0.25rem;
 }
+/* 分頁頂端：標題和一句說明同一行 */
 [class*="st-key-page_head"] {
-  margin: 1.5rem 0 0.5rem;
+  margin: 0.75rem 0 0.25rem;
+  flex-wrap: wrap;
+}
+[class*="st-key-page_head"] [data-testid="stHeading"] h1 {
+  font-size: 2rem;
+  padding: 0;
+}
+[class*="st-key-page_head"] [data-testid="stCaptionContainer"] p {
+  font-size: 1rem;
+  margin-bottom: 0.2rem;
 }
 [class*="st-key-page_head"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {
   margin-bottom: 0;
@@ -64,10 +75,6 @@ h3 {
 [data-testid="stMain"] [data-testid="stHeading"] h3 {
   font-size: 1.375rem;
   padding-top: 2rem;
-}
-[class*="st-key-page_head"] [data-testid="stCaptionContainer"]:first-child p {
-  font-weight: 600;
-  font-size: 0.875rem;
 }
 
 /* ---------- 側欄：毛玻璃（減少透明度時改實色） ---------- */
@@ -376,13 +383,43 @@ h3 {
 }
 .st-key-outage_cost p {
   font-family: var(--rr-font-display);
-  font-size: 1.25rem;
+  font-size: 1.125rem;
   line-height: 1.42;
   font-weight: 500;
   margin: 0;
 }
 .st-key-outage_cost [data-testid="stMarkdownContainer"] {
   margin-bottom: 0;
+}
+/* 球場圖旁的說明欄：標題不留大段上距，讓這一欄和球場圖一樣高 */
+.st-key-outage_field_row [data-testid="stHeading"] h3 {
+  padding-top: 0.25rem;
+  font-size: 1.125rem;
+}
+.st-key-outage_change,
+.st-key-outage_reason {
+  background: var(--rr-card);
+  border-radius: 14px;
+  box-shadow: var(--rr-shadow-hairline);
+  padding: 0.75rem 1rem;
+  gap: 0.25rem;
+}
+.st-key-outage_change {
+  background: var(--rr-primary-soft);
+}
+:is(.st-key-outage_change, .st-key-outage_reason) p,
+:is(.st-key-outage_change, .st-key-outage_reason) li {
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  margin: 0;
+}
+:is(.st-key-outage_change, .st-key-outage_reason) ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+:is(.st-key-outage_change, .st-key-outage_reason) [data-testid="stMarkdownContainer"],
+:is(.st-key-outage_change, .st-key-outage_reason) [data-testid="stCaptionContainer"] {
+  margin-bottom: 0; /* Streamlit 預設 -1rem，最後一行字會超出卡片底部被切掉 */
 }
 [class*="st-key-why_"] {
   background: var(--rr-card);
@@ -484,4 +521,10 @@ h3 {
 }
 [data-testid="stDialog"] [role="dialog"] {
   border-radius: 18px;
+}
+
+/* 缺陣測試球場圖旁的移防鏈：列距縮小，和說明卡一起放進球場圖的高度 */
+.st-key-outage_field_row .st-key-moves li {
+  padding: 0.45rem 0;
+  font-size: 0.9375rem;
 }
