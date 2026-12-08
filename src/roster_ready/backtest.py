@@ -416,6 +416,8 @@ def load_real(
         defense_version,
     )
     loaded = handoff.load(source, a, rule)
+    if loaded.inputs.defense_v2_synthetic:
+        raise ValueError(f"{case.case_id}：合成守備評價不計入真實案例回測")
     roster = set(loaded.inputs.roster)
     outside = sorted(set(case.absent) - roster)
     if outside:

@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from roster_ready import eligibility, fake_data, scenario
+from roster_ready.cpbl import defense_v2
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
 ROSTER_COLUMNS: tuple[str, ...] = (
@@ -158,7 +159,12 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         roster = _roster(source, known, problems)
         fielding = _fielding(source, known, problems)
         value_per_pa = _projections(source, known, list(roster["player_id"]), problems)
-        defense, defense_missing = _defense(source, known, list(roster["player_id"]), problems)
+        defense_meta = _meta(source.defense_meta)
+        defense, defense_missing = _defense(
+            source, known, list(roster["player_id"]), problems, defense_meta
+        )
+        method = defense_v2.rating_method(defense_meta)
+        defense_note = defense_v2.describe(method) if method is not None else ""
     except (TypeError, AttributeError, KeyError) as e:
         # 上面各項檢查沒預料到的型別（例如欄位裡放了 list）：仍回報成交接錯誤，不丟 traceback。
         found = "\n- ".join(["", *problems]) if problems else ""
@@ -186,6 +192,8 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         rule=rule,
         overrides=overrides,
         defense_missing=frozenset(defense_missing),
+        defense_v2_note=defense_note,
+        defense_v2_synthetic=method is not None and method["synthetic"],
         label=(
             f"{source.team_id} 名單 {source.as_of_date}"
             f"（資料截止 {source.cutoff_date}，不含當日；進攻 {source.model_version}、"
@@ -495,9 +503,8 @@ def _finite(v) -> bool:
 
 
 def _defense(
-    source: Source, known: set[str], roster: list[str], problems: list[str]
+    source: Source, known: set[str], roster: list[str], problems: list[str], meta: dict
 ) -> tuple[pd.DataFrame, set[tuple[str, str]]]:
-    meta = _meta(source.defense_meta)
     where = source.defense_meta.name
     expect = {
         "defense_version": source.defense_version,

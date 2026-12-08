@@ -45,6 +45,8 @@ class Inputs:
     # `defense` 裡以 0 代理的（球員, 守位）配對（資料交接約定：無紀錄用 0 代理並標示缺資料）。
     # 只給介面標示用，不影響求解。
     defense_missing: frozenset[tuple[str, str]] = frozenset()
+    defense_v2_note: str = ""
+    defense_v2_synthetic: bool = False
 
     @property
     def roster(self) -> list[str]:

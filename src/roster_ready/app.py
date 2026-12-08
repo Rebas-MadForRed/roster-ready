@@ -245,7 +245,7 @@ def apply_example(settings: dict[str, coach.CoachSettings]) -> None:
 
 
 def coach_sidebar(
-    scale: coach.LevelScale, settings: dict[str, coach.CoachSettings]
+    scale: coach.LevelScale, settings: dict[str, coach.CoachSettings], *, defense_v2: bool = False
 ) -> tuple[dict[str, str], dict[str, int]]:
     sb = st.sidebar
     sb.caption("陣容有備 Roster Ready")
@@ -289,8 +289,9 @@ def coach_sidebar(
                 )
     w = scale.weights
     table = "範例換算表" if scale.is_example else "換算表"
+    defense_unit = "每 1 點守備指數" if defense_v2 else "每 1 標準差守備信任"
     sb.caption(
-        f"背後換算（{table}，每場得分／每 1 標準差守備信任）："
+        f"背後換算（{table}，每場得分／{defense_unit}）："
         f"重打擊 {w['offense']:g}、平衡 {w['balanced']:g}、重守備 {w['defense']:g}。"
         "守備加權是教練偏好，不是預估少失分。"
     )
@@ -738,7 +739,11 @@ def field_section(
     if sheet and sheet[0] == key:
         del st.session_state["sheet"]
         info = player.profile(report, sheet[1], now, jersey_numbers(report.inputs), candidate)
-        player_dialog(info, sheet[1] not in report.scenario.unavailable)
+        player_dialog(
+            info,
+            sheet[1] not in report.scenario.unavailable,
+            defense_v2=bool(report.inputs.defense_v2_note),
+        )
 
 
 def avatar_html(info: player.Profile) -> str:
@@ -773,19 +778,21 @@ def set_absent(player_id: str, on: bool) -> None:
 
 
 @st.dialog("球員資訊")
-def player_dialog(info: player.Profile, can_simulate: bool) -> None:
+def player_dialog(info: player.Profile, can_simulate: bool, *, defense_v2: bool = False) -> None:
     """球員資訊視窗（設計系統 PlayerSheet）。只列已經算好的數字，不另外估計。"""
     st.html(avatar_html(info))
     rows = [
         ("進攻（每場，相對聯盟平均）", f"{info.offense_per_game:+.3f}（{info.offense_source}）")
     ]
     if info.position and info.position != "DH":
+        unit = "（指數）" if defense_v2 else " SD（模型）"
         trust = (
             "沒有資料（以 0 代理）"
             if info.defense_trust is None
-            else f"{info.defense_trust:+.1f} SD（模型）"
+            else f"{info.defense_trust:+.1f}{unit}"
         )
-        rows.append((f"{info.position} 守備信任", trust))
+        label = "守備指數" if defense_v2 else "守備信任"
+        rows.append((f"{info.position} {label}", trust))
         rows.append((f"{info.position} 目前設定", info.level or "—"))
     with st.container(key="sheet_facts", gap=None):
         for k, v in rows:
@@ -1218,10 +1225,11 @@ def explain_tab(
         st.caption(" ".join(reason_card.STANDING_NOTES))
 
     st.subheader("為什麼換人")
+    defense_label = "守備指數" if inputs.defense_v2_note else "守備信任"
     if not expl.changed:
         st.info("和健康基準相比沒有守位換人。", icon=ICON_INFO)
     for card in expl.changed:
-        why_card(card, names)
+        why_card(card, names, "守備信任（SD）" if not inputs.defense_v2_note else defense_label)
 
     st.subheader("其他守位")
     st.caption("粗體：只改這個守位的等級就會換人。")
@@ -1234,7 +1242,7 @@ def explain_tab(
     )
 
     with st.expander("每個守位的完整數字"):
-        st.dataframe(full_numbers(expl, names), hide_index=True, width="stretch")
+        st.dataframe(full_numbers(expl, names, defense_label), hide_index=True, width="stretch")
         st.caption(
             "次佳：把推薦人選從這個守位拿掉後重新求解的最佳配置；差距是整套陣容（含連鎖移防），"
             "推薦配置 − 次佳配置。進攻與守備偏好分分開列，不相加。"
@@ -1250,7 +1258,7 @@ def _num(x: float | None, digits: int = 3) -> str:
     return f"{x:+.{digits}f}".replace("-", "−")
 
 
-def why_card(card: reason_card.Card, names: dict[str, str]) -> None:
+def why_card(card: reason_card.Card, names: dict[str, str], defense_label: str) -> None:
     pick, alt = card.pick, card.alternative
     with st.container(border=True, key=f"why_{card.position}"):
         tag = (
@@ -1263,14 +1271,14 @@ def why_card(card: reason_card.Card, names: dict[str, str]) -> None:
         left, right = st.columns(2, gap="large")
         rows = {"進攻（每場）": [_num(pick.batting)]}
         if not pick.is_dh:
-            rows["守備信任（SD）"] = [_trust(pick)]
+            rows[defense_label] = [_trust(pick)]
             rows[f"守備偏好分（× {pick.weight:g}）"] = [_num(pick.preference)]
         columns = [names[pick.player_id]]
         if alt is not None:
             columns.append(f"{names[alt.side.player_id]}（次佳）")
             rows["進攻（每場）"].append(_num(alt.side.batting))
             if not pick.is_dh:
-                rows["守備信任（SD）"].append(_trust(alt.side))
+                rows[defense_label].append(_trust(alt.side))
                 rows[f"守備偏好分（× {pick.weight:g}）"].append(_num(alt.side.preference))
         left.dataframe(pd.DataFrame(rows, index=columns).T, width="stretch")
         left.caption(
@@ -1318,7 +1326,9 @@ def other_positions(cards: tuple[reason_card.Card, ...], names: dict[str, str]) 
     )
 
 
-def full_numbers(expl: reason_card.Explanation, names: dict[str, str]) -> pd.DataFrame:
+def full_numbers(
+    expl: reason_card.Explanation, names: dict[str, str], defense_label: str
+) -> pd.DataFrame:
     rows = []
     for c in expl.cards:
         alt = c.alternative
@@ -1327,7 +1337,7 @@ def full_numbers(expl: reason_card.Explanation, names: dict[str, str]) -> pd.Dat
                 "守位": c.position,
                 "推薦": names[c.pick.player_id],
                 "進攻": _num(c.pick.batting),
-                "守備信任": _trust(c.pick),
+                defense_label: _trust(c.pick),
                 "權重": "—" if c.pick.weight is None else f"{c.pick.weight:g}",
                 "偏好分": "—" if c.pick.is_dh else _num(c.pick.preference),
                 # 混用數字和「—」會讓 Arrow 轉換失敗（main 上原本的警告），統一用文字
@@ -1363,7 +1373,10 @@ def main() -> None:
     scale, settings = load_settings()
     if inputs.is_fake:
         st.warning(f"目前使用{inputs.label}，球員與數字都不是真實資料。", icon=":material/science:")
-    levels, gates = coach_sidebar(scale, settings)
+    if inputs.defense_v2_note:
+        render_note = st.warning if inputs.defense_v2_synthetic else st.caption
+        render_note(inputs.defense_v2_note + "。缺評價的品質部分採同守位平均。")
+    levels, gates = coach_sidebar(scale, settings, defense_v2=bool(inputs.defense_v2_note))
     if not inputs.is_fake:
         st.sidebar.caption(f"資料：{inputs.label}")
     # 假資料不是 Rebas Open Data，不宣稱授權；文字和匯出的 JSON 一致（#38）。

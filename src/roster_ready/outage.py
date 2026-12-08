@@ -27,6 +27,7 @@ from pathlib import Path
 
 from roster_ready import coach, eligibility, handoff, scenario
 from roster_ready import solver as sv
+from roster_ready.cpbl import defense_v2
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -241,7 +242,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             absent=absent,
         )
         report = scenario.run(inputs, sc)
-    except ValueError as e:  # HandoffError 也是 ValueError
+        if not args.fake and inputs.defense_v2_note:
+            notes += (inputs.defense_v2_note,)
+            notes += defense_v2.report_notes(source.defense_meta, source.defense, report)
+    except (OSError, ValueError) as e:  # HandoffError 也是 ValueError
         print(f"錯誤：{e}", file=sys.stderr)
         return 2
     label = f"{chosen.setting_id}{'（範例，不是建議值）' if chosen.is_example else ''}"
