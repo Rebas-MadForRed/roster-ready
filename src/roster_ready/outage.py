@@ -197,13 +197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--absent", nargs="+", required=True, help="缺陣球員（player_id 或姓名）")
     parser.add_argument("--fake", action="store_true", help="用假資料名單")
-    parser.add_argument("--root", type=Path, default=ROOT, help="交接檔所在的 repo 根目錄")
-    parser.add_argument("--team", help="Rebas team_id")
-    parser.add_argument("--as-of", help="名單日期 YYYY-MM-DD")
-    parser.add_argument("--cutoff", help="資料截止日 YYYY-MM-DD（不含當日）")
-    parser.add_argument("--model-version", help="projections 的 model_version")
-    parser.add_argument("--defense-version", help="defense_scores 的 defense_version")
-    parser.add_argument("--a", type=float, help="每個棒次每場平均打席數（由訓練期資料計算）")
+    handoff.add_source_arguments(parser, ROOT)
     parser.add_argument(
         "--setting", default="example_balanced", help="config/coach_settings/ 的 id"
     )
@@ -219,18 +213,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             unavailable, fixed, notes = (), {}, ("假資料，不是真實球隊。",)
             missing: frozenset[tuple[str, str]] = frozenset()
         else:
-            needed = ("team", "as_of", "cutoff", "model_version", "defense_version", "a")
-            lacking = [f"--{n.replace('_', '-')}" for n in needed if getattr(args, n) is None]
+            lacking = [
+                handoff.option_flag(n) for n in handoff.SOURCE_OPTIONS if getattr(args, n) is None
+            ]
             if lacking:
                 parser.error(f"真實資料需要 {' '.join(lacking)}（或改用 --fake）")
-            source = handoff.Source(
-                args.root,
-                args.team,
-                args.as_of,
-                args.cutoff,
-                args.model_version,
-                args.defense_version,
-            )
+            source = handoff.source_from_args(args)
+            assert source is not None
             loaded = handoff.load(source, args.a, rule)
             inputs, unavailable, fixed = loaded.inputs, loaded.unavailable, loaded.fixed
             notes, missing = (), loaded.defense_missing
