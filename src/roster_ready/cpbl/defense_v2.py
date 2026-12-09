@@ -326,7 +326,8 @@ def main():
                 or args.rating_kind is not None
             ):
                 raise ValueError(
-                    "--quality-csv requires --rating-source and only accepts catalog options with --quality-catalog"
+                    "--quality-csv requires --rating-source and only accepts catalog options "
+                    "with --quality-catalog"
                 )
             quality_csv, rating_source = args.quality_csv, args.rating_source
         paths = export(
@@ -335,8 +336,6 @@ def main():
             args.model_version,
             quality_csv,
             rating_source=rating_source,
-            args.quality_csv,
-            rating_source=args.rating_source,
             synthetic=args.synthetic,
             purpose=args.purpose,
             shrink_innings=args.shrink_innings,

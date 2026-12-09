@@ -48,7 +48,7 @@ def verified_stints(archives, year, pid, teams):
     if set(dates) != teams:
         return False
     windows = sorted((min(days), max(days)) for days in dates.values())
-    return all(left[1] < right[0] for left, right in zip(windows, windows[1:]))
+    return all(left[1] < right[0] for left, right in zip(windows, windows[1:], strict=False))
 
 
 def catcher_rows(catcher_dir, archives, year, season_id):
