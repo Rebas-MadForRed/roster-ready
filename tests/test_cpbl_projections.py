@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from roster_ready.cpbl.projections import Play, evaluate, expectancy, fit, re24
+from roster_ready.cpbl.projections import Play, evaluate, expectancy, extract, fit, re24
 
 
 def test_re24_after_minus_before_and_third_out_against_hand_calculation():
@@ -48,3 +48,63 @@ def test_hand_calculated_training_and_holdout():
     )
     assert results[0]["actual_re24_runs_per_600"] == pytest.approx(1450)
     assert results[0]["projected_minus_actual_runs_per_600"] == pytest.approx(-600 * 205 / 132)
+
+
+def test_caught_stealing_informs_expectancy_without_counting_as_a_batting_pa():
+    homer = dict(
+        inning=1,
+        result="HR",
+        batterName="A",
+        outs=2,
+        bases=1,
+        endOuts=2,
+        endBases=0,
+        awayScores=0,
+        endAwayScores=2,
+    )
+    final_out = dict(homer, result="FO", bases=0, endOuts=3, awayScores=2)
+    caught_stealing = dict(
+        homer,
+        inning=2,
+        result="",
+        batterName="No completed PA",
+        endOuts=3,
+        awayScores=2,
+    )
+    game = dict(
+        seq=1,
+        awayPAList=[homer, final_out, caught_stealing],
+        homePAList=[],
+        awayBatterBox=[
+            {
+                "playerId": "a",
+                "playerName": "A",
+                "PA": 2,
+                "H": 1,
+                "2B": 0,
+                "3B": 0,
+                "HR": 1,
+                "BB": 0,
+                "HBP": 0,
+                "IBB": 0,
+            }
+        ],
+        homeBatterBox=[],
+    )
+    holdout = extract([game])
+    plays, _, _, audit = holdout
+    assert plays[-1] == Play(None, None, (2, 1), (3, 0), 0, 0, True)
+    assert audit["expectancy_only_observations"] == 1
+    assert audit["scored_plays"] == audit["box_pa"] == 2
+    remaining_states = [
+        Play(None, None, (outs, bases), (3, 0), 0, 0, True)
+        for outs in range(3)
+        for bases in range(8)
+        if (outs, bases) not in {(2, 0), (2, 1)}
+    ]
+    table, samples = expectancy(plays + remaining_states)
+    assert samples[2, 1] == 2
+    assert table[2, 1] == 1
+    results, _ = evaluate(holdout, {}, table, np.zeros(6), 0.0)
+    assert [row["actual_pa"] for row in results] == [2]
+    assert results[0]["actual_re24_runs_per_600"] == 300

@@ -30,7 +30,7 @@ from roster_ready.marcel import DEFAULT_WEIGHTS, fixed_preseason
 TRAIN_SEASONS = (2023, 2024, 2025)
 CUTOFF = date(2026, 1, 1)
 PRIOR_PA = 200
-MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-after-before-v2"
+MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-runner-states-v3"
 EVENTS = ("other", "BB_HBP", "1B", "2B", "3B", "HR")
 SCHEMA = pa.schema(
     [
@@ -45,7 +45,7 @@ SCHEMA = pa.schema(
 
 @dataclass(frozen=True)
 class Play:
-    player_id: str
+    player_id: str | None  # None for state observations without a completed PA.
     event: int | None
     before: tuple[int, int]
     after: tuple[int, int]
@@ -76,13 +76,15 @@ def extract(games):
                 for row in rows:
                     audit["raw_rows"] += 1
                     result = row["result"]
+                    player_id = None
+                    event = None
                     if result in NO_RESULT:
                         audit["no_batting_result"] += 1
-                        continue
-                    if result in OTHER:
-                        event = 0
+                        audit["expectancy_only_observations"] += int(complete)
                     else:
-                        event = HITS_AND_WALKS.get(result)
+                        player_id = lookup[row["batterName"]]
+                        event = 0 if result in OTHER else HITS_AND_WALKS.get(result)
+                        audit["scored_plays"] += 1
                         if event is None:
                             audit[f"unclassified_{result}"] += 1
                     before, after = (row["outs"], row["bases"]), (row["endOuts"], row["endBases"])
@@ -100,7 +102,7 @@ def extract(games):
                         )
                     plays.append(
                         Play(
-                            lookup[row["batterName"]],
+                            player_id,
                             event,
                             before,
                             after,
@@ -110,7 +112,6 @@ def extract(games):
                         )
                     )
     audit["box_pa"] = sum(int(row.sum()) for row in counts.values())
-    audit["scored_plays"] = len(plays)
     return plays, counts, names, dict(audit)
 
 
@@ -166,6 +167,8 @@ def evaluate(holdout, estimates, table, values, baseline):
     plays, counts, names, audit = holdout
     totals, samples = Counter(), Counter()
     for play in plays:
+        if play.player_id is None:
+            continue
         totals[play.player_id] += re24(play, table)
         samples[play.player_id] += 1
     if any(int(row.sum()) != samples[pid] for pid, row in counts.items()):
@@ -264,6 +267,7 @@ def run(manifest, archives, output, download=False):
             event_runs=dict(zip(EVENTS, values.tolist(), strict=True)),
             league_runs_per_pa=baseline,
             re24_formula="RE_after - RE_before + runs_on_play",
+            re24_expectancy_observations="all recorded states in complete halves",
         ),
     )
     records = [
