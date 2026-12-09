@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from roster_ready import coach, outage_export, scenario
+from roster_ready import coach, outage_export, reason_card, scenario
 from roster_ready.eligibility import FIELD_POSITIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,6 +148,10 @@ def test_app_default_view_runs():
     assert not at.exception
     assert any("假資料" in w.value for w in at.warning)
     assert [m.label for m in at.metric] == ["進攻・加權推薦", "進攻・純打擊", "守備偏好分・加權"]
+    pref = at.metric[2]
+    assert pref.value.endswith(" 點") and pref.delta.endswith(" 點")
+    assert reason_card.PREFERENCE_NOTE in pref.proto.help
+    assert "聯盟平均" not in pref.proto.help  # 守備分數沒有重新置中
     assert at.selectbox(key="example").value == "example_balanced"
     assert at.sidebar.segmented_control  # 每個守位都能選等級
     assert [at.segmented_control(key=f"level_{p}").value for p in FIELD_POSITIONS] == [
@@ -162,11 +166,13 @@ def test_app_outage_states_the_cost_in_one_sentence(inputs, scale):
         inputs, scenario.Scenario(levels("example_balanced"), scale, absent=("FK005",))
     ).cost()
     sentence = [m.value for m in at.markdown if "照目前教練設定排" in m.value]
+    pref = cost["preference_outage"] - cost["preference_healthy"]
     assert sentence == [
-        f"假游擊缺陣後，照目前教練設定排：每場少打 **{cost['batting_loss']:.3f}** 分（只計進攻）；"
-        f"守備偏好分 {cost['preference_outage'] - cost['preference_healthy']:+.3f} 另列。".replace(
-            "-", "−"
-        )
+        (
+            "假游擊缺陣後，照目前教練設定排："
+            f"每場少打 **{cost['batting_loss']:.3f}** 分（只計進攻）；"
+            f"守備偏好分較原本陣容 {pref:+.3f} 點，另列。"
+        ).replace("-", "−")
     ]
     # 沒有選缺陣球員時不寫這句
     at.multiselect(key="absent").set_value([]).run()
@@ -444,5 +450,6 @@ def test_app_long_text_is_not_squeezed_into_table_cells():
     assert dh["人選"] == "所有可上場的球員" and dh["可排人數"] > 3
     full = next(d.value for d in at.dataframe if "整套進攻差" in d.value.columns)
     assert "翻轉提示" not in full.columns and "提醒" not in full.columns
+    assert {"偏好分（點）", "整套偏好分差（點）"} <= set(full.columns)
     notes = next(m.value for m in at.tabs[3].markdown if m.value.startswith("- **C**："))
     assert notes.count("\n- **") == 8  # 九個守位各一行

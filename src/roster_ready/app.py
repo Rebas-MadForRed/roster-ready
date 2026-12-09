@@ -625,7 +625,10 @@ def outage_body(report: scenario.Report) -> None:
     else:
         parts = [f"{pos} 純打擊排 {names[a]}，加權改排 {names[b]}" for pos, a, b in diff.changed]
         st.info("加權與純打擊的差異：" + "；".join(parts) + "。", icon=ICON_INFO)
-    st.caption("缺陣後每場得分（相對聯盟平均）；下方小字是相較健康基準的變化。")
+    st.caption(
+        "大字是缺陣後的數值：進攻是相對聯盟平均的每場得分，守備偏好是目前教練設定下的點數。"
+        "下方小字是和原本陣容（健康基準）相差多少。"
+    )
     m1, m2, m3 = st.columns(3)
     m1.metric(
         "進攻・加權推薦",
@@ -643,10 +646,13 @@ def outage_body(report: scenario.Report) -> None:
     m3 = m3.container(key="metric_preference")
     m3.metric(
         "守備偏好分・加權",
-        f"{cost['preference_outage']:+.3f}",
-        delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f}",
+        f"{cost['preference_outage']:+.3f} 點",
+        delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f} 點",
         delta_color="off",
-        help=f"守備重視權重 × {report.inputs.defense_label}。{reason_card.PREFERENCE_NOTE}",
+        help=(
+            f"守備重視權重 × {report.inputs.defense_label}，加總九個守位。"
+            f"{reason_card.PREFERENCE_NOTE}"
+        ),
     )
 
     st.subheader("陣容比較")
@@ -931,7 +937,7 @@ def weighted_changes_section(report: scenario.Report) -> None:
                         "配置": label,
                         "球員": names[pid],
                         "進攻（每場得分）": scores.batting.at[pos, pid],
-                        "守備偏好分": scores.defense_preference.at[pos, pid],
+                        "守備偏好分（點）": scores.defense_preference.at[pos, pid],
                     }
                     for pos, a, b in changed
                     for label, pid in (("純打擊", a), ("加權", b))
@@ -1138,7 +1144,7 @@ def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
                 "進攻（每場）": r["batting"],
                 "相較不補強": r["recovered"],
                 "距健康基準": r["gap_to_healthy"],
-                "守備偏好分": r["preference"],
+                "守備偏好分（點）": r["preference"],
                 "移防人數": r["moves"],
             }
         )
@@ -1165,7 +1171,7 @@ def summary_section(result: reinforcement.Comparison, weighted: bool) -> None:
             "進攻（每場）": number,
             "相較不補強": number,
             "距健康基準": number,
-            "守備偏好分": number,
+            "守備偏好分（點）": number,
         },
     )
     st.caption(
@@ -1324,14 +1330,14 @@ def why_card(card: reason_card.Card, names: dict[str, str], defense_label: str) 
         rows = {"進攻（每場）": [_num(pick.batting)]}
         if not pick.is_dh:
             rows[defense_label] = [_trust(pick)]
-            rows[f"守備偏好分（× {pick.weight:g}）"] = [_num(pick.preference)]
+            rows[f"守備偏好分（點，× {pick.weight:g}）"] = [_num(pick.preference)]
         columns = [names[pick.player_id]]
         if alt is not None:
             columns.append(f"{names[alt.side.player_id]}（次佳）")
             rows["進攻（每場）"].append(_num(alt.side.batting))
             if not pick.is_dh:
                 rows[defense_label].append(_trust(alt.side))
-                rows[f"守備偏好分（× {pick.weight:g}）"].append(_num(alt.side.preference))
+                rows[f"守備偏好分（點，× {pick.weight:g}）"].append(_num(alt.side.preference))
         left.dataframe(pd.DataFrame(rows, index=columns).T, width="stretch")
         left.caption(
             "各列分開看，不加總。這是這個守位的兩人；連鎖移防的影響算在上面那句的整套差距裡。"
@@ -1394,12 +1400,12 @@ def full_numbers(
                 "進攻": _num(c.pick.batting),
                 defense_label: _trust(c.pick),
                 "權重": "—" if c.pick.weight is None else f"{c.pick.weight:g}",
-                "偏好分": "—" if c.pick.is_dh else _num(c.pick.preference),
+                "偏好分（點）": "—" if c.pick.is_dh else _num(c.pick.preference),
                 # 混用數字和「—」會讓 Arrow 轉換失敗（main 上原本的警告），統一用文字
                 "累計先發": "—" if c.starts is None else str(c.starts),
                 "次佳": names[alt.side.player_id] if alt else _no_alternative(c),
                 "整套進攻差": _num(alt.batting_gap) if alt else "—",
-                "整套偏好分差": _num(alt.preference_gap) if alt else "—",
+                "整套偏好分差（點）": _num(alt.preference_gap) if alt else "—",
             }
         )
     return pd.DataFrame(rows)

@@ -260,8 +260,8 @@ def test_dh_reason_lists_chain_preference_gap(inputs, scale, settings):
     alt = dh.alternative
     assert alt.preference_gap < -sv.TOLERANCE < sv.TOLERANCE < alt.batting_gap
     text = reason_card.reason_text(dh, inputs.names)
-    assert f"守備偏好分少 {-alt.preference_gap:.3f}" in text
-    assert f"進攻多 {alt.batting_gap:.3f}" in text
+    assert f"守備偏好分少 {-alt.preference_gap:.3f} 點" in text
+    assert f"進攻多 {alt.batting_gap:.3f} 分" in text
 
 
 def test_reason_text_total_tie(inputs, scale, settings):

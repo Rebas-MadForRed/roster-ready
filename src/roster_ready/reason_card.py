@@ -278,10 +278,10 @@ def signed(x: float) -> str:
     return f"{x:+.3f}".replace("-", "−")
 
 
-def _more_less(x: float, what: str) -> str:
+def _more_less(x: float, what: str, unit: str) -> str:
     if abs(x) <= sv.TOLERANCE:
         return f"{what}相同"
-    return f"{what}{'多' if x > 0 else '少'} {abs(x):.3f}"
+    return f"{what}{'多' if x > 0 else '少'} {abs(x):.3f} {unit}"
 
 
 def matching_setting(
@@ -317,8 +317,8 @@ def headline(expl: Explanation, names: Mapping[str, str]) -> str:
 def cost_text(cost: Mapping[str, float]) -> str:
     """缺陣代價一句話（markdown）：進攻差距和守備偏好分變化分開列，不相加。"""
     return (
-        f"{_batting_change(cost['batting_loss'])}（只計進攻）；守備偏好分 "
-        f"{signed(cost['preference_outage'] - cost['preference_healthy'])} 另列。"
+        f"{_batting_change(cost['batting_loss'])}（只計進攻）；守備偏好分較原本陣容 "
+        f"{signed(cost['preference_outage'] - cost['preference_healthy'])} 點，另列。"
     )
 
 
@@ -355,9 +355,9 @@ def reason_text(card: Card, names: Mapping[str, str]) -> str:
     head = f"和次佳的{other}{chain}比，整套陣容每場"
     zero_b, zero_p = abs(db) <= sv.TOLERANCE, abs(dp) <= sv.TOLERANCE
     gaps = (
-        _more_less(db, "進攻")
+        _more_less(db, "進攻", "分")
         if zero_p
-        else f"{_more_less(db, '進攻')}、{_more_less(dp, '守備偏好分')}"
+        else f"{_more_less(db, '進攻', '分')}、{_more_less(dp, '守備偏好分', '點')}"
     )
     if zero_b and zero_p:
         return head + "進攻與守備偏好分都相同；兩套同分，依固定順序（球員編號）排他。"
@@ -375,11 +375,13 @@ def reason_text(card: Card, names: Mapping[str, str]) -> str:
             else f"{pos} 設成「{coach.LEVEL_LABELS[card.level]}」"
         )
         return (
-            head + f"{_more_less(db, '進攻')}，但{_more_less(dp, '守備偏好分')}；{why}，所以推他。"
+            head
+            + f"{_more_less(db, '進攻', '分')}，但{_more_less(dp, '守備偏好分', '點')}；"
+            + f"{why}，所以推他。"
         )
     where = "" if card.pick.is_dh else f"在「{coach.LEVEL_LABELS[card.level]}」下"
     return (
-        head + f"{_more_less(db, '進攻')}，{_more_less(dp, '守備偏好分')}；"
+        head + f"{_more_less(db, '進攻', '分')}，{_more_less(dp, '守備偏好分', '點')}；"
         f"{where}進攻的差距比較大，所以推他。"
     )
 
