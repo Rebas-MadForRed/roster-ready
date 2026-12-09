@@ -25,6 +25,8 @@ PHOTO_DIR = ROOT / PHOTO_SUBDIR
 # 只看格式擋不住假資料與自訂候選人，見 has_rebas_page。
 _PLAYER_ID = re.compile(r"[A-Za-z0-9]{3,8}")
 USER_AGENT = "RosterReady-Rebas/1.0"
+# 照片不屬 Open Data 的 ODC-By 範圍，另外標示來源；側欄與球員視窗共用。
+PHOTO_CREDIT = "球員照片：野球革命 Rebas，經授權使用"
 
 
 def is_rebas_id(player_id: str) -> bool:

@@ -535,6 +535,11 @@ h3 {
 .rr-who .link a:hover {
   text-decoration: underline;
 }
+.rr-who .credit {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--rr-ink-muted);
+}
 .rr-avatar.person {
   background: var(--rr-fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23636366' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='12' cy='8.5' r='3.6'/%3E%3Cpath d='M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6'/%3E%3C/svg%3E") center / 36px no-repeat;
 }

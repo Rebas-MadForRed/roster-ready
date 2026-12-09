@@ -14,6 +14,8 @@
   照片載入失敗時露出人形。
 - 側欄「各守位重視什麼」：選中段拿掉圓點，只保留偏好色字。圓點讓選中段變寬，各列軌道寬度與左緣不一致。
 - `docs/sources.md` 補照片來源與授權。
+- 照片來源標示（使用者 12/10 決定要標）：真實資料時側欄加「球員照片：野球革命 Rebas，經授權使用。」，
+  球員視窗連結下方同一句小字（`rebas_media.PHOTO_CREDIT`）。假資料不標。
 - Codex review 後修正：
   - 補強候選人不放照片與連結（`has_rebas_page`）。候選人來自人工 `candidates.csv`，ID 可自訂（如 `NEW01`），可能對到別的 Rebas 球員。
   - 下載時讀到一半斷線（`IncompleteRead`）記為失敗、繼續下一位，不再中止整批。
@@ -21,6 +23,8 @@
 ## 驗證結果
 
 - `uv run ruff check .`、`uv run ruff format --check .` 通過；`uv run pytest -m "not slow"` 832 passed（review 修正後）。
+- 新增 `test_app_real_data_dialog_links_rebas_and_credits_photo`：真實資料時側欄與視窗都有照片來源、視窗有照片與 Rebas 連結。
+  順手修正視窗 HTML 的篩選條件：原本以 `"rr-who"` 找會先抓到主題 CSS，假資料那條斷言實際沒驗到視窗。
 - 新增 `tests/test_rebas_media.py`（不連網，mock 404／非 JPEG／讀取中斷／逾時，及自訂候選人 ID）；`test_app_opens_player_dialog_and_simulates_absence` 加檢查：假資料視窗沒有照片與 Rebas 連結。
 - 瀏覽器實測（hThSB 2026-07-27 真實資料）：8 列重視軌道左緣與寬度相同（185px）；林佳緯視窗顯示照片（本機快取）、
   連結 `https://www.rebas.tw/player/7TPaU` 開新分頁；把照片換成 404 網址時顯示人形。
@@ -35,7 +39,7 @@
 
 ## 待決定（需人類拍板）
 
-- 簡報／介面是否需要標註照片來源（例如「照片：野球革命 Rebas」）；目前側欄只有 Open Data 的 ODC-By 標示。
+- 介面已標照片來源；簡報用到球員照片時也要標同一句（簡報不在本 PR）。
 
 ## 卡關與風險
 

@@ -815,6 +815,7 @@ def avatar_html(info: player.Profile, *, rebas: bool = False) -> str:
         link = (
             f'<p class="link"><a href="{html.escape(url)}" target="_blank" '
             'rel="noopener noreferrer">在 Rebas 看完整數據 ↗</a></p>'
+            f'<p class="credit">{html.escape(rebas_media.PHOTO_CREDIT)}</p>'
         )
     sub = (f"背號 {info.jersey_no}・" if info.jersey_no is not None else "") + info.player_id
     return (
@@ -1454,6 +1455,8 @@ def main() -> None:
         st.sidebar.caption(f"資料：{inputs.label}")
     # 假資料不是 Rebas Open Data，不宣稱授權；文字和匯出的 JSON 一致（#38）。
     st.sidebar.caption(SYNTHETIC_SOURCE["note"] if inputs.is_fake else REBAS_SOURCE["attribution"])
+    if not inputs.is_fake:
+        st.sidebar.caption(rebas_media.PHOTO_CREDIT + "。")
 
     roster, outage, reinforce, explain = st.tabs(["名單設定", "缺陣測試", "補強比較", "結果說明"])
     with roster:
