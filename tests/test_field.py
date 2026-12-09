@@ -181,6 +181,9 @@ def test_app_opens_player_dialog_and_simulates_absence():
     at.run()
     assert not at.exception
     assert any("會加到「缺陣測試」" in c.value for c in at.caption)
+    # 假資料不是 Rebas 球員：不放照片，也不連到 Rebas 球員頁
+    sheet = [h.proto.body for h in at.get("html") if "rr-who" in h.proto.body]
+    assert sheet and "rebas.tw" not in sheet[0] and "<img" not in sheet[0]
     at.button[0].click().run()
     assert not at.exception
     assert at.multiselect(key="absent").value == ["FK005", "FK007"]
