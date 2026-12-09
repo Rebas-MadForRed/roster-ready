@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from roster_ready.cpbl import defense_trust
+from roster_ready.cpbl import defense_catalog, defense_trust
 from roster_ready.eligibility import FIELD_POSITIONS
 
 KEY = ["player_id", "position"]
@@ -297,19 +297,45 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--cutoff", required=True)
     parser.add_argument("--model-version", required=True)
-    parser.add_argument("--quality-csv", type=Path, required=True)
-    parser.add_argument("--rating-source", required=True)
+    quality = parser.add_mutually_exclusive_group(required=True)
+    quality.add_argument("--quality-csv", type=Path)
+    quality.add_argument("--quality-catalog", type=Path)
+    parser.add_argument("--rating-source")
+    parser.add_argument("--rating-season", type=int)
+    parser.add_argument("--rating-kind", choices=("combined", "uzr"))
     parser.add_argument("--synthetic", action="store_true")
     parser.add_argument("--purpose", choices=("demo", "backtest"), required=True)
     parser.add_argument("--shrink-innings", type=float, default=DEFAULT_SHRINK_INNINGS)
     args = parser.parse_args()
     try:
+        if args.quality_catalog:
+            if args.rating_season is None or args.rating_source is not None:
+                raise ValueError(
+                    "--quality-catalog requires --rating-season and supplies its own source"
+                )
+            quality_csv, rating_source = defense_catalog.resolve_snapshot(
+                args.quality_catalog,
+                args.cutoff,
+                args.rating_season,
+                args.rating_kind or "combined",
+            )
+        else:
+            if (
+                not args.rating_source
+                or args.rating_season is not None
+                or args.rating_kind is not None
+            ):
+                raise ValueError(
+                    "--quality-csv requires --rating-source and only accepts catalog options "
+                    "with --quality-catalog"
+                )
+            quality_csv, rating_source = args.quality_csv, args.rating_source
         paths = export(
             args.root,
             args.cutoff,
             args.model_version,
-            args.quality_csv,
-            rating_source=args.rating_source,
+            quality_csv,
+            rating_source=rating_source,
             synthetic=args.synthetic,
             purpose=args.purpose,
             shrink_innings=args.shrink_innings,

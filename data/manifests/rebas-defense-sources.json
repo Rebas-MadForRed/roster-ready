@@ -1,0 +1,16 @@
+{
+  "leaderboards": {
+    "uzr": "https://www.rebas.tw/newstats/uzr",
+    "framing": "https://www.rebas.tw/newstats/catcher-framing",
+    "throwing": "https://www.rebas.tw/newstats/catcher-throwing",
+    "blocking": "https://www.rebas.tw/newstats/catcher-blocking"
+  },
+  "regular_season_ids": {
+    "2023": "CPBL-2023-sk",
+    "2024": "CPBL-2024-xa",
+    "2025": "CPBL-2025-JO",
+    "2026": "CPBL-2026-oB"
+  },
+  "license_note": "Leaderboard data has distinct terms from the Rebas Open Data game archives. Obtain authorized access before use or distribution."
+}
+
