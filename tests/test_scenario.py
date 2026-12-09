@@ -450,5 +450,6 @@ def test_app_long_text_is_not_squeezed_into_table_cells():
     assert dh["人選"] == "所有可上場的球員" and dh["可排人數"] > 3
     full = next(d.value for d in at.dataframe if "整套進攻差" in d.value.columns)
     assert "翻轉提示" not in full.columns and "提醒" not in full.columns
+    assert {"偏好分（點）", "整套偏好分差（點）"} <= set(full.columns)
     notes = next(m.value for m in at.tabs[3].markdown if m.value.startswith("- **C**："))
     assert notes.count("\n- **") == 8  # 九個守位各一行

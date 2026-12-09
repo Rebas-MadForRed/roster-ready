@@ -222,7 +222,7 @@ def comparison_element(at: AppTest):
     return next(df for df in at.dataframe if "相較不補強" in df.value.columns)
 
 
-NUMBER_COLUMNS = ("進攻（每場）", "相較不補強", "距健康基準", "守備偏好分")
+NUMBER_COLUMNS = ("進攻（每場）", "相較不補強", "距健康基準", "守備偏好分（點）")
 
 
 def test_app_best_row_tint_and_number_format():
