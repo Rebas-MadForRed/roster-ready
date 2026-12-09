@@ -1,7 +1,16 @@
 import numpy as np
 import pytest
 
-from roster_ready.cpbl.projections import Play, evaluate, expectancy, extract, fit, re24
+from roster_ready.cpbl.projections import (
+    Play,
+    batting_re24,
+    evaluate,
+    expectancy,
+    extract,
+    fit,
+    re24,
+    shared_terminal,
+)
 
 
 def test_re24_after_minus_before_and_third_out_against_hand_calculation():
@@ -44,7 +53,7 @@ def test_hand_calculated_training_and_holdout():
     observed = [Play("a", 5, (0, 0), (0, 0), 3, 3, True)]
     box = {"a": np.array([0, 0, 0, 0, 0, 1])}
     results, _ = evaluate(
-        (observed, box, {"a": "A"}, {}), estimates, table, values, league_baseline
+        (observed, box, {"a": "A"}, {}, []), estimates, table, values, league_baseline
     )
     assert results[0]["actual_re24_runs_per_600"] == pytest.approx(1450)
     assert results[0]["projected_minus_actual_runs_per_600"] == pytest.approx(-600 * 205 / 132)
@@ -70,9 +79,11 @@ def test_caught_stealing_informs_expectancy_without_counting_as_a_batting_pa():
         batterName="No completed PA",
         endOuts=3,
         awayScores=2,
+        events=[{"runners": [{"type": "CS", "runnerName": "R", "isOut": True, "scored": False}]}],
     )
     game = dict(
         seq=1,
+        date="2023-04-01",
         awayPAList=[homer, final_out, caught_stealing],
         homePAList=[],
         awayBatterBox=[
@@ -87,15 +98,28 @@ def test_caught_stealing_informs_expectancy_without_counting_as_a_batting_pa():
                 "BB": 0,
                 "HBP": 0,
                 "IBB": 0,
-            }
+            },
+            {
+                "playerId": "r",
+                "playerName": "R",
+                "PA": 0,
+                "H": 0,
+                "2B": 0,
+                "3B": 0,
+                "HR": 0,
+                "BB": 0,
+                "HBP": 0,
+                "IBB": 0,
+            },
         ],
         homeBatterBox=[],
     )
     holdout = extract([game])
-    plays, _, _, audit = holdout
+    plays, _, _, audit, running = holdout
     assert plays[-1] == Play(None, None, (2, 1), (3, 0), 0, 0, True)
     assert audit["expectancy_only_observations"] == 1
     assert audit["scored_plays"] == audit["box_pa"] == 2
+    assert (running[0].status, running[0].player_id) == ("CS", "r")
     remaining_states = [
         Play(None, None, (outs, bases), (3, 0), 0, 0, True)
         for outs in range(3)
@@ -105,6 +129,117 @@ def test_caught_stealing_informs_expectancy_without_counting_as_a_batting_pa():
     table, samples = expectancy(plays + remaining_states)
     assert samples[2, 1] == 2
     assert table[2, 1] == 1
+    assert re24(running[0], table) == -1
     results, _ = evaluate(holdout, {}, table, np.zeros(6), 0.0)
     assert [row["actual_pa"] for row in results] == [2]
     assert results[0]["actual_re24_runs_per_600"] == 300
+
+
+def test_steal_credit_uses_previous_pa_endpoint_and_skips_empty_extra_inning_row():
+    def runner(kind, name, *, out=False):
+        return {"type": kind, "runnerName": name, "scored": False, "isOut": out}
+
+    single = dict(
+        inning=10,
+        result="1B",
+        batterName="R",
+        outs=0,
+        bases=2,
+        endOuts=0,
+        endBases=5,
+        awayScores=0,
+        endAwayScores=0,
+        events=[],
+    )
+    placeholder = dict(single, result="", bases=0, endBases=0)
+    strikeout = dict(
+        single,
+        result="SO",
+        batterName="B",
+        bases=6,
+        endOuts=1,
+        endBases=6,
+        events=[{"runners": [runner("SB", "R")]}, {"runners": [runner("PA", "B", out=True)]}],
+    )
+    shared = dict(
+        strikeout,
+        outs=1,
+        endOuts=3,
+        endBases=4,
+        events=[{"runners": [runner("CS", "R", out=True), runner("PA", "B", out=True)]}],
+    )
+    batting_box = {"PA": 2, "H": 0, "2B": 0, "3B": 0, "HR": 0, "BB": 0, "HBP": 0, "IBB": 0}
+    game = dict(
+        seq=1,
+        date="2023-04-01",
+        awayPAList=[placeholder, single, strikeout, shared],
+        homePAList=[],
+        homeBatterBox=[],
+        awayBatterBox=[
+            dict(batting_box, playerId="r", playerName="R", PA=1, H=1),
+            dict(batting_box, playerId="b", playerName="B"),
+        ],
+    )
+    holdout = extract([game])
+    plays, _, _, audit, running = holdout
+    assert audit["no_change_placeholders"] == 1
+    assert [p.before for p in plays] == [(0, 2), (0, 6), (1, 6)]
+    steal, caught = running
+    assert (steal.player_id, steal.status, steal.before, steal.after) == ("r", "SB", (0, 5), (0, 6))
+    assert (caught.player_id, caught.status, caught.before) == ("r", "CS", (2, 6))
+    assert caught.runner_name == "R"
+    table = {(0, 2): 1, (0, 5): 1.5, (0, 6): 2, (1, 6): 1, (2, 6): 0.3}
+    assert re24(steal, table) == 0.5
+    assert re24(caught, table) == -0.3
+    results, _ = evaluate(holdout, {}, table, np.zeros(6), 0.0)
+    batter = next(row for row in results if row["player_id"] == "b")
+    assert (batter["actual_pa"], batter["actual_attributed_pa"]) == (2, 2)
+    assert batter["actual_re24_runs_per_600"] == pytest.approx(-510)
+
+
+@pytest.mark.parametrize(
+    ("result", "kind", "after", "expected_batter", "expected_runner"),
+    [
+        ("uBB", "SB", (0, 3), 0.45, 0),
+        ("SO", "CS", (2, 0), -0.35, -0.3),
+        ("SO", "PO", (2, 0), -0.35, -0.3),
+        ("SO", "SB", (1, 2), 0, -0.2),
+    ],
+)
+def test_shared_pitch_allocation_conserves_team_re24(
+    result, kind, after, expected_batter, expected_runner
+):
+    before = (0, 1)
+    table = {before: 0.9, (0, 3): 1.35, (1, 1): 0.55, (2, 0): 0.25, (1, 2): 0.7}
+    split = shared_terminal(
+        ("2026-G1", 1, "away", 2),
+        result,
+        "b",
+        before,
+        after,
+        0,
+        [{"type": kind, "runnerName": "R"}],
+        {"R": "r"},
+    )
+    runner_split = split if split.player_id is not None else None
+    play = Play("b", 0, before, after, 0, 0, True, runner_split=runner_split)
+    runner_value = re24(runner_split, table) if runner_split is not None else 0
+    assert runner_value == pytest.approx(expected_runner)
+    assert batting_re24(play, table) == pytest.approx(expected_batter)
+    assert batting_re24(play, table) + runner_value == pytest.approx(re24(play, table))
+
+
+def test_strikeout_with_a_steal_and_another_advance_stays_unallocated():
+    before, after = (0, 3), (1, 6)
+    split = shared_terminal(
+        ("2026-G1", 1, "away", 2),
+        "SO",
+        "b",
+        before,
+        after,
+        0,
+        [{"type": "SB", "runnerName": "R"}, {"type": "ADVANCE", "runnerName": "S"}],
+        {"R": "r", "S": "s"},
+    )
+    assert (split.before, split.after) == (before, after)
+    assert (split.status, split.player_id) == ("unallocated", None)

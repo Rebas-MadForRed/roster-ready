@@ -13,7 +13,7 @@ The runner verifies the pinned [Rebas Open Data manifest](../data/manifests/reba
 - Average training play values by six batting outcomes and apply them to the projected outcome probabilities. Walks and hit-by-pitches have a mean value of +0.312 runs before subtracting the league baseline. The version is `cpbl-2026-marcel-200pa-re24-runner-states-v3`. [Rebas PA schema](https://github.com/rebas-tw/rebas.tw-open-data/blob/main/schema/PA.md)
 - Use official box PA for player counts. Blank and `IGNORE` rows have no completed batting result. Three ambiguous 2024 `H` rows inform the expectancy table and are excluded from outcome-specific averages. The 2024 play feed has one extra completed row. The 2026 play and box denominators match for each player.
 
-## 2026 holdout
+## 2026 holdout through v3
 
 The model produced 217 preseason projections. The holdout has 360 games and 27,091 PA. Of 183 batters, 161 had prior CPBL data and 22 appear only in the evaluation.
 
@@ -31,3 +31,25 @@ V3 adds 424 training observations without batting results. For two outs and a ru
 The proposal’s 18.0 RMSE is 1.58 lower than the v3 observed-play RMSE for the 200+ PA cohort. The proposal’s cohort and scoring calculation are unverified, so this is a descriptive comparison. [Proposal, page 9](references/proposal.pdf)
 
 Run `uv run pytest tests/test_cpbl_projections.py` to check hand-calculated event, shrinkage, and holdout results.
+
+## V4 runner attribution
+
+The current version is `cpbl-2026-marcel-200pa-re24-runner-credit-v4`. It uses the same fixed Marcel projection with 200 PA of shrinkage. Its training expectancy excludes unchanged placeholder rows. A separately identifiable steal, caught stealing, or pickoff is credited to the runner when the feed supports the transition. Shared final-pitch rules are:
+
+| Shared final pitch | RE24 attribution |
+| --- | --- |
+| Walk and steal | Entire play to the batter |
+| Strikeout and successful steal | Entire play to the runner |
+| Strikeout and caught stealing or pickoff | Batter gets the strikeout with bases held fixed. Runner gets the remaining transition. |
+| Other shared combinations | Retain the team value and official PA. Leave the player allocations blank and exclude them from batting RE24 valuation. |
+
+The 2026 runner audit CSV records team, batter, and runner values. Of 173 shared final pitches in training, six are unallocated. Of 61 in the holdout, one is unallocated, leaving 27,090 of 27,091 holdout PA in the observed batting RE24 denominator.
+
+| Matched cohort | Players | Observed-play RMSE v3 | Observed-play RMSE v4 |
+| --- | ---: | ---: | ---: |
+| All | 161 | 63.626 | 62.995 |
+| At least 100 actual PA | 80 | 24.402 | 24.372 |
+| At least 200 actual PA | 59 | 19.581 | 19.501 |
+| Fewer than 200 training PA | 65 | 75.407 | 75.503 |
+
+Errors are in runs per 600 PA. With both forecasts scored against the same v4 actuals, the 200+ PA RMSE is 19.505 for v3 and 19.501 for v4.

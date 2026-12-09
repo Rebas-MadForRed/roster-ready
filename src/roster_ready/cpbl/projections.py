@@ -1,12 +1,14 @@
 """Fit and evaluate a frozen 2026 CPBL fixed-Marcel projection."""
 
+from __future__ import annotations
+
 import argparse
 import csv
 import hashlib
 import json
 import subprocess
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from itertools import groupby
 from pathlib import Path
@@ -30,8 +32,10 @@ from roster_ready.marcel import DEFAULT_WEIGHTS, fixed_preseason
 TRAIN_SEASONS = (2023, 2024, 2025)
 CUTOFF = date(2026, 1, 1)
 PRIOR_PA = 200
-MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-runner-states-v3"
+MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-runner-credit-v4"
 EVENTS = ("other", "BB_HBP", "1B", "2B", "3B", "HR")
+RUNNER_ACTIONS = {"SB", "CS", "PO"}
+SHARED_ACTIONS = RUNNER_ACTIONS | {"CS_E"}
 SCHEMA = pa.schema(
     [
         ("model_version", pa.string()),
@@ -52,13 +56,88 @@ class Play:
     runs: int
     runs_remaining: int
     complete_half: bool
+    shared: bool = False
+    runner_split: RunnerTransition | None = None
+
+
+@dataclass(frozen=True)
+class RunnerTransition:
+    game_id: str
+    inning: int
+    side: str
+    row_index: int
+    phase: str
+    before: tuple[int, int] | None
+    after: tuple[int, int]
+    runs: int | None
+    player_id: str | None
+    runner_name: str
+    status: str
+    terminal_before: tuple[int, int] | None = None
+    batter_id: str | None = None
+
+
+def runner_transition(key, phase, before, after, runs, events, lookup):
+    # The source has endpoint states, but no per-runner origin or destination bases.
+    runners = [r for event in events for r in event.get("runners", ()) if r["type"] != "PA"]
+    name = ", ".join(dict.fromkeys(r["runnerName"] for r in runners))
+    player_id, status = None, "unallocated"
+    if (
+        before is not None
+        and phase != "shared_terminal"
+        and len(runners) == 1
+        and runners[0]["type"] in RUNNER_ACTIONS
+    ):
+        runner = runners[0]
+        same_runs = int(runner["scored"]) == runs
+        same_outs = int(runner["isOut"]) == after[0] - before[0]
+        if same_runs and same_outs:
+            player_id = lookup.get(name)
+            if player_id is not None:
+                status = runner["type"]
+    return RunnerTransition(*key, phase, before, after, runs, player_id, name, status)
+
+
+def shared_terminal(key, result, batter_id, before, after, runs, runners, lookup):
+    others = [runner for runner in runners if runner["type"] != "PA"]
+    names = ", ".join(dict.fromkeys(runner["runnerName"] for runner in others))
+    transition = RunnerTransition(
+        *key,
+        "shared_terminal",
+        before,
+        after,
+        runs,
+        None,
+        names,
+        "unallocated",
+        terminal_before=before,
+        batter_id=batter_id,
+    )
+    if result in {"uBB", "IBB"} and any(runner["type"] == "SB" for runner in others):
+        return replace(transition, status="batter_only")
+    if result != "SO" or len(others) != 1:
+        return transition
+    runner = others[0]
+    player_id = lookup.get(runner["runnerName"])
+    if player_id is None:
+        return transition
+    outs_added = after[0] - before[0]
+    kind = runner["type"]
+    if kind in {"CS", "PO"} and outs_added == 2 and runs == 0:
+        intermediate = (before[0] + 1, before[1])
+        return replace(transition, before=intermediate, player_id=player_id, status=kind)
+    if kind == "SB" and outs_added == 1:
+        return replace(transition, player_id=player_id, status="SB")
+    return transition
 
 
 def extract(games):
     plays, names = [], {}
     counts = defaultdict(lambda: np.zeros(len(EVENTS), dtype=np.int64))
     audit = Counter()
+    runner_plays = []
     for game in games:
+        game_id = f"{game_day(game).year}-G{game['seq']}"
         audit["games"] += 1
         for side in SIDES:
             box = game[f"{side}BatterBox"]
@@ -68,19 +147,19 @@ def extract(games):
                 counts[pid] += batting_counts(row)
                 names[pid] = row["playerName"]
             score, end_score = f"{side}Scores", f"end{side.title()}Scores"
-            for _, half in groupby(game[f"{side}PAList"], key=lambda row: row["inning"]):
+            for inning, half in groupby(game[f"{side}PAList"], key=lambda row: row["inning"]):
                 rows = list(half)
                 final = rows[-1][end_score]
                 complete = rows[-1]["endOuts"] == 3
                 audit["complete_halves" if complete else "truncated_halves"] += 1
-                for row in rows:
+                previous = None
+                for index, row in enumerate(rows, start=1):
                     audit["raw_rows"] += 1
                     result = row["result"]
                     player_id = None
                     event = None
                     if result in NO_RESULT:
                         audit["no_batting_result"] += 1
-                        audit["expectancy_only_observations"] += int(complete)
                     else:
                         player_id = lookup[row["batterName"]]
                         event = 0 if result in OTHER else HITS_AND_WALKS.get(result)
@@ -100,6 +179,72 @@ def extract(games):
                         raise ValueError(
                             f"Invalid base-out or score transition in game {game['seq']}"
                         )
+                    if player_id is None and before == after and runs == 0:
+                        audit["no_change_placeholders"] += 1
+                        continue
+                    key = game_id, inning, side, index
+                    events = row.get("events", ())
+                    earlier_runner_event = any(event.get("runners") for event in events[:-1])
+                    if previous is None and earlier_runner_event:
+                        runner_plays.append(
+                            runner_transition(
+                                key, "unanchored", None, before, None, events[:-1], lookup
+                            )
+                        )
+                    elif previous is not None and earlier_runner_event:
+                        prior_state, prior_score = previous
+                        pre_runs = row[score] - prior_score
+                        if (
+                            prior_state[0] <= before[0]
+                            and pre_runs >= 0
+                            and (prior_state != before or pre_runs)
+                        ):
+                            runner_plays.append(
+                                runner_transition(
+                                    key,
+                                    "before_terminal",
+                                    prior_state,
+                                    before,
+                                    pre_runs,
+                                    events[:-1],
+                                    lookup,
+                                )
+                            )
+                    previous = after, row[end_score]
+                    shared = False
+                    runner_split = None
+                    if player_id is None:
+                        audit["expectancy_only_observations"] += int(complete)
+                        runner_plays.append(
+                            runner_transition(
+                                key,
+                                "runner_only_terminal",
+                                before,
+                                after,
+                                runs,
+                                events[-1:],
+                                lookup,
+                            )
+                        )
+                    elif events and any(
+                        r["type"] in SHARED_ACTIONS for r in events[-1].get("runners", ())
+                    ):
+                        audit["shared_terminal_pa"] += 1
+                        split = shared_terminal(
+                            key,
+                            result,
+                            player_id,
+                            before,
+                            after,
+                            runs,
+                            events[-1]["runners"],
+                            lookup,
+                        )
+                        shared = split.status == "unallocated"
+                        audit["unallocated_shared_terminal_pa"] += int(shared)
+                        if split.player_id is not None:
+                            runner_split = split
+                        runner_plays.append(split)
                     plays.append(
                         Play(
                             player_id,
@@ -109,10 +254,13 @@ def extract(games):
                             runs,
                             remaining,
                             complete,
+                            shared,
+                            runner_split,
                         )
                     )
     audit["box_pa"] = sum(int(row.sum()) for row in counts.values())
-    return plays, counts, names, dict(audit)
+    audit.update(Counter(f"runner_transition_{play.status}" for play in runner_plays))
+    return plays, counts, names, dict(audit), runner_plays
 
 
 def expectancy(plays):
@@ -132,12 +280,17 @@ def re24(play, table):
     return after - table[play.before] + play.runs
 
 
+def batting_re24(play, table):
+    value = re24(play, table)
+    return value if play.runner_split is None else value - re24(play.runner_split, table)
+
+
 def event_values(plays, table):
     totals = np.zeros(len(EVENTS))
     samples = np.zeros(len(EVENTS), dtype=int)
     for play in plays:
-        if play.event is not None:
-            totals[play.event] += re24(play, table)
+        if play.event is not None and not play.shared:
+            totals[play.event] += batting_re24(play, table)
             samples[play.event] += 1
     if not samples.all():
         raise ValueError("Training data must cover all batting events")
@@ -164,19 +317,22 @@ def fit(seasons):
 
 
 def evaluate(holdout, estimates, table, values, baseline):
-    plays, counts, names, audit = holdout
-    totals, samples = Counter(), Counter()
+    plays, counts, names, audit, _ = holdout
+    totals, samples, attributed = Counter(), Counter(), Counter()
     for play in plays:
         if play.player_id is None:
             continue
-        totals[play.player_id] += re24(play, table)
         samples[play.player_id] += 1
+        if not play.shared:
+            totals[play.player_id] += batting_re24(play, table)
+            attributed[play.player_id] += 1
     if any(int(row.sum()) != samples[pid] for pid, row in counts.items()):
         raise ValueError("Holdout play counts do not reconcile to player box-score PA")
     results = []
     for pid, n in sorted(samples.items()):
         prediction, history_pa = estimates.get(pid, (None, 0))
-        actual = totals[pid] / n - baseline
+        bat_pa = attributed[pid]
+        actual = totals[pid] / bat_pa - baseline if bat_pa else None
         event_mix = float(counts[pid] @ values / n - baseline)
         results.append(
             dict(
@@ -184,10 +340,11 @@ def evaluate(holdout, estimates, table, values, baseline):
                 player_name=names[pid],
                 training_pa=history_pa,
                 actual_pa=n,
+                actual_attributed_pa=bat_pa,
                 projected_runs_per_600=None if prediction is None else prediction * 600,
-                actual_re24_runs_per_600=actual * 600,
+                actual_re24_runs_per_600=None if actual is None else actual * 600,
                 projected_minus_actual_runs_per_600=None
-                if prediction is None
+                if prediction is None or actual is None
                 else (prediction - actual) * 600,
                 actual_event_mix_runs_per_600=event_mix * 600,
                 projected_minus_event_mix_runs_per_600=None
@@ -199,7 +356,7 @@ def evaluate(holdout, estimates, table, values, baseline):
 
 
 def metrics(results):
-    matched = [row for row in results if row["training_pa"]]
+    matched = [row for row in results if row["training_pa"] and row["actual_attributed_pa"]]
     cohorts = {
         "all_matched": matched,
         "actual_pa_ge_100": [row for row in matched if row["actual_pa"] >= 100],
@@ -232,12 +389,14 @@ def run(manifest, archives, output, download=False):
         raise ValueError("Expected 2023–2026 regular-season data")
     seasons = {year: extract(by_year[year]) for year in TRAIN_SEASONS}
     estimates, table, states, values, events, league, baseline = fit(seasons)
-    results, audit = evaluate(extract(by_year[CUTOFF.year]), estimates, table, values, baseline)
+    holdout = extract(by_year[CUTOFF.year])
+    results, audit = evaluate(holdout, estimates, table, values, baseline)
     paths = {
         "projections": output / "projections" / f"{MODEL_VERSION}.parquet",
         "metadata": output / "projections" / f"{MODEL_VERSION}.meta.json",
         "report": output / "evaluations" / f"{MODEL_VERSION}.json",
         "players": output / "evaluations" / f"{MODEL_VERSION}.csv",
+        "runner_transitions": output / "evaluations" / f"{MODEL_VERSION}.runner-transitions.csv",
     }
     if any(path.exists() for path in paths.values()):
         raise FileExistsError("This model version already exists in the output directory")
@@ -267,7 +426,10 @@ def run(manifest, archives, output, download=False):
             event_runs=dict(zip(EVENTS, values.tolist(), strict=True)),
             league_runs_per_pa=baseline,
             re24_formula="RE_after - RE_before + runs_on_play",
-            re24_expectancy_observations="all recorded states in complete halves",
+            re24_expectancy_observations="completed PA and state-changing runner-only rows",
+            shared_terminal_policy="walk/steal to batter; strikeout/steal to runner; "
+            "strikeout/caught stealing or pickoff split at batter out; "
+            "other combinations unallocated",
         ),
     )
     records = [
@@ -307,6 +469,47 @@ def run(manifest, archives, output, download=False):
         writer = csv.DictWriter(file, fieldnames=list(results[0]))
         writer.writeheader()
         writer.writerows(results)
+    runner_rows = []
+    for play in holdout[4]:
+        before_outs, before_bases = play.before if play.before is not None else (None, None)
+        value = re24(play, table) if play.before is not None else None
+        team_value = (
+            re24(replace(play, before=play.terminal_before), table)
+            if play.terminal_before is not None
+            else value
+        )
+        runner_value = value if play.player_id is not None else None
+        batter_value = None
+        if play.status == "batter_only":
+            runner_value, batter_value = 0.0, team_value
+        elif play.batter_id is not None and runner_value is not None:
+            batter_value = team_value - runner_value
+        runner_rows.append(
+            dict(
+                game_id=play.game_id,
+                inning=play.inning,
+                side=play.side,
+                row_index=play.row_index,
+                phase=play.phase,
+                status=play.status,
+                player_id=play.player_id,
+                runner_name=play.runner_name,
+                before_outs=before_outs,
+                before_bases=before_bases,
+                after_outs=play.after[0],
+                after_bases=play.after[1],
+                runs=play.runs,
+                team_re24=team_value,
+                runner_re24=runner_value,
+                batter_id=play.batter_id,
+                batter_re24=batter_value,
+            )
+        )
+    with paths["runner_transitions"].open("w", encoding="utf-8-sig", newline="") as file:
+        if runner_rows:
+            writer = csv.DictWriter(file, fieldnames=list(runner_rows[0]))
+            writer.writeheader()
+            writer.writerows(runner_rows)
     return paths
 
 
