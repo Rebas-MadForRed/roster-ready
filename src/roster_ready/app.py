@@ -22,7 +22,7 @@ import argparse
 import dataclasses
 import html
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -84,8 +84,13 @@ ICON_INFO = ":material/info:"
 ICON_WARNING = ":material/warning:"
 ICON_ERROR = ":material/cancel:"
 ICON_SUCCESS = ":material/check_circle:"
-# 表格底色：和基準不同（淡藍、中性）、補強比較排第一（淺灰），見設計系統 tokens
-CHANGED_BG = "background-color: #dbe7f7"
+# 表格底色和球場圖膠囊一致：移防淡藍、新進先發淡紫；補強比較排第一淺灰。見 theme.css 語意色
+STATE_BG = {
+    "moved": f"background-color: {charts.MOVED}",
+    "new": f"background-color: {charts.NEW}",
+}
+CHANGE_LEGEND = "淡藍底：移防；淡紫底：新進先發"
+LEVEL_COLUMN = "教練重視"
 BEST_BG = "background-color: #f2f2f7"
 BASIS_MARKS = {
     RECORD: "✓",
@@ -381,7 +386,7 @@ def roster_field_section(
 ) -> None:
     """今天名單的健康基準陣容（目前教練設定，還沒有模擬缺陣）。
 
-    改了「可上場」或「固定先發」時，和名單未調整時比較：換人的守位淡藍底、不可上場灰字、
+    改了「可上場」或「固定先發」時，和名單未調整時比較：移防淡藍底、新進先發淡紫底、不可上場灰字、
     固定先發標「固定」。沒改時只畫陣容，不標變動。
     """
     st.subheader("今天名單的健康基準陣容")
@@ -459,26 +464,51 @@ def show_infeasible(result: sv.SolveResult, names: dict[str, str], title: str) -
     st.error("\n".join(lines), icon=ICON_ERROR)
 
 
-def lineup_table(report: scenario.Report) -> pd.DataFrame:
-    names = report.names
+def lineup_columns(report: scenario.Report) -> dict[str, dict[str, str]]:
     h, o = report.healthy, report.outage
-    cols = {
+    return {
         "健康基準（加權）": h.weighted.best.assignment,
         "缺陣後・純打擊": o.pure.best.assignment,
         "缺陣後・加權": o.weighted.best.assignment,
     }
-    frame = pd.DataFrame({k: {pos: names[v[pos]] for pos in POSITIONS} for k, v in cols.items()})
+
+
+def level_text(levels: Mapping[str, str], pos: str) -> str:
+    return coach.LEVEL_LABELS[levels[pos]] if pos in levels and pos != "DH" else "—"
+
+
+def lineup_table(report: scenario.Report) -> pd.DataFrame:
+    """陣容比較表：第一欄是各守位的教練重視（DH 沒有守備偏好，標 —），其後三套配置。"""
+    names, levels = report.names, report.scenario.levels
+    frame = pd.DataFrame(
+        {k: {pos: names[v[pos]] for pos in POSITIONS} for k, v in lineup_columns(report).items()}
+    )
+    frame.insert(0, LEVEL_COLUMN, [level_text(levels, pos) for pos in POSITIONS])
     frame.index = [pos_label(p) for p in POSITIONS]
     return frame
 
 
-def highlight_changes(frame: pd.DataFrame) -> pd.DataFrame:
-    base = frame.iloc[:, 0]
-    styles = pd.DataFrame("", index=frame.index, columns=frame.columns)
-    for col in frame.columns[1:]:
-        styles.loc[frame[col] != base, col] = CHANGED_BG
-    styles.loc[frame.iloc[:, 1] != frame.iloc[:, 2], frame.columns[2]] += "; font-weight: 700"
-    return styles
+def level_style(levels: Mapping[str, str], pos: str) -> str:
+    """偏好欄的字色：橘＝重打擊、灰＝平衡、青＝重守備，和側欄、球場圖圓點一致。"""
+    if pos == "DH" or pos not in levels:
+        return f"color: {charts.TICK}"
+    return f"color: {charts.LEVEL_INK[levels[pos]]}; font-weight: 600"
+
+
+def lineup_styles(report: scenario.Report) -> pd.DataFrame:
+    """陣容比較表的樣式：和健康基準比，移防淡藍、新進先發淡紫；粗體是純打擊與加權推薦不同。"""
+    cols = lineup_columns(report)
+    base, pure, weighted = cols.values()
+    levels = report.scenario.levels
+    rows = []
+    for pos in POSITIONS:
+        row = {LEVEL_COLUMN: level_style(levels, pos), next(iter(cols)): ""}
+        for name, assign in list(cols.items())[1:]:
+            row[name] = STATE_BG.get(charts.change_state(base, assign, pos), "")
+        if pure[pos] != weighted[pos]:
+            row["缺陣後・加權"] = "; ".join(filter(None, [row["缺陣後・加權"], "font-weight: 700"]))
+        rows.append(row)
+    return pd.DataFrame(rows, index=[pos_label(p) for p in POSITIONS])
 
 
 def outage_tab(
@@ -619,9 +649,13 @@ def outage_body(report: scenario.Report) -> None:
     )
 
     st.subheader("陣容比較")
-    st.caption("淡藍底：和健康基準不同；粗體：純打擊與加權推薦不同的守位。")
+    st.caption(
+        f"和健康基準比，{CHANGE_LEGEND}；粗體：純打擊與加權推薦不同的守位。"
+        "教練重視的顏色和側欄一致：橘＝重打擊、灰＝平衡、青＝重守備。"
+    )
     frame = lineup_table(report)
-    st.dataframe(frame.style.apply(highlight_changes, axis=None), width="stretch")
+    styles = lineup_styles(report)
+    st.dataframe(frame.style.apply(lambda _: styles, axis=None), width="stretch")
 
     depth_section(report)
     flip_section(report)
@@ -703,6 +737,7 @@ def field_section(
         single_points,
         gone_label=gone_label,
         fixed=fixed,
+        levels=report.scenario.levels,
     )
     nonce = st.session_state.get(f"{key}_nonce", 0)
     chart_key = f"{key}_{nonce}"
@@ -721,8 +756,15 @@ def field_section(
         width="content",
     )
     legend = []
-    if (data["pills"]["state"] == "changed").any():
-        legend.append(f"淡藍底：和{base_label}不同")
+    states = set(data["pills"]["state"])
+    kinds = [
+        txt
+        for st_, txt in (("moved", "淡藍底＝移防"), ("new", "淡紫底＝新進先發"))
+        if st_ in states
+    ]
+    if kinds:
+        legend.append(f"和{base_label}比：{'、'.join(kinds)}")
+    legend.append("位置旁圓點：橘＝重打擊、灰＝平衡、青＝重守備")
     if not data["heads"].empty:
         legend.append("箭頭：移防")
     if not data["notes"].empty:
@@ -1172,7 +1214,10 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
 
     def mark(f: pd.DataFrame) -> pd.DataFrame:
         styles = pd.DataFrame("", index=f.index, columns=f.columns)
-        styles.loc[f["補強後"] != f["不補強"], "補強後"] = CHANGED_BG
+        styles["補強後"] = [
+            STATE_BG.get(charts.change_state(before.assignment, after.assignment, p), "")
+            for p in POSITIONS
+        ]
         return styles
 
     lines = []
@@ -1185,6 +1230,7 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
         else:
             lines.append(f"- {who}：{m.before} → {m.after}")
     right.container(key="detail_moves").markdown("\n".join(lines) if lines else "陣容不變。")
+    st.caption(f"和不補強比，{CHANGE_LEGEND}。")
     st.dataframe(frame.style.apply(mark, axis=None), width="stretch")
 
 
@@ -1253,12 +1299,13 @@ def _num(x: float | None, digits: int = 3) -> str:
 def why_card(card: reason_card.Card, names: dict[str, str]) -> None:
     pick, alt = card.pick, card.alternative
     with st.container(border=True, key=f"why_{card.position}"):
-        tag = (
-            "新進先發"
-            if not any(m.player_id == pick.player_id and m.before for m in card.moves)
-            else "移防"
+        moved = any(m.player_id == pick.player_id and m.before for m in card.moves)
+        tag, kind = ("移防", "moved") if moved else ("新進先發", "new")
+        st.markdown(
+            f"#### {html.escape(pos_label(card.position))}・{html.escape(names[pick.player_id])}"
+            f'<span class="rr-tag rr-tag-{kind}">{tag}</span>',
+            unsafe_allow_html=True,
         )
-        st.markdown(f"#### {pos_label(card.position)}・{names[pick.player_id]}　`{tag}`")
         st.markdown(reason_card.reason_text(card, names))
         left, right = st.columns(2, gap="large")
         rows = {"進攻（每場）": [_num(pick.batting)]}

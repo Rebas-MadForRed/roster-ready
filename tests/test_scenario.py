@@ -202,7 +202,7 @@ def test_app_fixed_starter_defaults_to_not_fixed_and_can_be_cleared():
     at.run()
     assert not at.exception and not at.error and at.metric
     lineup = next(d.value for d in at.dataframe if "缺陣後・加權" in d.value.columns)
-    assert set(lineup.iloc[0]) == {"假捕手乙"}
+    assert set(lineup.drop(columns="教練重視").iloc[0]) == {"假捕手乙"}
 
 
 def test_double_absence_download(inputs, scale):
@@ -420,7 +420,9 @@ def test_app_roster_field_always_shows_and_marks_roster_changes():
     captions = [c.value for c in at.tabs[0].caption]
     assert any(c.startswith("還沒有模擬缺陣；目前教練設定下的先發與守位") for c in captions)
     assert not any("灰字：不可上場" in c or "固定：名單設定" in c for c in captions)
-    assert "點球員看資訊。" in captions  # 沒有變動時圖例不寫淡藍底
+    legend = next(c for c in captions if c.endswith("點球員看資訊。"))
+    assert "淡藍底" not in legend and "淡紫底" not in legend  # 沒有變動時圖例不寫底色
+    assert "位置旁圓點：橘＝重打擊、灰＝平衡、青＝重守備" in legend
     at.session_state["roster_editor"] = {
         "edited_rows": {5: {"available": False}, 1: {"fixed": "C"}},
         "added_rows": [],
@@ -429,9 +431,8 @@ def test_app_roster_field_always_shows_and_marks_roster_changes():
     at.run()
     assert not at.exception
     assert heading in [h.value for h in at.tabs[0].subheader]
-    legend = next(
-        c.value for c in at.tabs[0].caption if c.value.startswith("淡藍底：和名單未調整時")
-    )
+    legend = next(c.value for c in at.tabs[0].caption if c.value.endswith("點球員看資訊。"))
+    assert "和名單未調整時比：" in legend and "淡紫底＝新進先發" in legend
     assert "灰字：不可上場" in legend and "固定：名單設定指定的先發" in legend
 
 
