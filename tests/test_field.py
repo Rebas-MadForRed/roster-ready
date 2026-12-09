@@ -38,10 +38,11 @@ def test_field_marks_changed_seat_and_absent_player(report):
     data = charts.field_data(base, now, report.names, report.scenario.absent)
     pills = data["pills"].set_index("position")
     assert list(pills.index) == list(POSITIONS)
-    # 假游擊缺陣後只有 SS 換人；淡藍底只在那一席
+    # 假游擊缺陣後只有 SS 換人，由板凳的人補上：淡紫底（新進先發）只在那一席
     changed = [p for p in POSITIONS if base[p] != now[p]]
     assert changed == ["SS"]
-    assert list(pills.index[pills["state"] == "changed"]) == changed
+    assert list(pills.index[pills["state"] != "same"]) == changed
+    assert pills.at["SS", "state"] == "new"
     assert pills.at["SS", "player_id"] == now["SS"]
     # 缺陣註記寫在原守位下方，可點的 player_id 是缺陣的人
     notes = data["notes"]
@@ -220,9 +221,54 @@ def test_arrow_skipped_when_pills_touch(report):
     now = {**base, "SS": base["2B"], "2B": "FK015"}
     names = {**report.names, base["2B"]: "非常非常非常長的名字", "FK015": "也是很長很長的名字"}
     data = charts.field_data(base, now, names)
-    assert data["heads"].empty  # 不崩潰；變動仍以淡藍底標示
-    assert set(data["pills"].query("state == 'changed'")["position"]) == {"SS", "2B"}
+    assert data["heads"].empty  # 不崩潰；變動仍以底色標示
+    states = data["pills"].set_index("position")["state"]
+    assert states["SS"] == "moved" and states["2B"] == "new"
+    assert (states.drop(["SS", "2B"]) == "same").all()
     charts.field_chart(data).to_dict()
+
+
+def test_change_state_separates_moved_from_new_starter():
+    base = {"SS": "a", "2B": "b", "3B": "c"}
+    now = {"SS": "b", "2B": "x", "3B": "c", "C": None}
+    assert [charts.change_state(base, now, p) for p in ("SS", "2B", "3B", "C")] == [
+        "moved",
+        "new",
+        "same",
+        "empty",
+    ]
+
+
+def test_field_level_dots_skip_dh(report):
+    base = report.healthy.weighted.best.assignment
+    levels = report.scenario.levels
+    pills = charts.field_data(base, base, report.names, levels=levels)["pills"]
+    pills = pills.set_index("position")
+    assert pills.at["DH", "level"] == ""
+    assert all(pills.at[p, "level"] == levels[p] for p in POSITIONS if p != "DH")
+    # 圓點在位置代號左邊、膠囊裡面
+    assert ((pills["dot_x"] < pills["x"]) & (pills["dot_x"] > pills["x1"])).all()
+    chart = charts.field_chart(charts.field_data(base, base, report.names, levels=levels))
+    spec = chart.to_dict()
+    circles = [i for i, layer in enumerate(spec["layer"]) if _mark(layer) == "circle"]
+    assert len(circles) == 1
+    # 圓點直接給色碼（scale 為 null），不建比例尺；否則圖層共用 color 比例尺，球員名字會被染成偏好色
+    color = spec["layer"][circles[0]]["encoding"]["color"]
+    assert color["field"] == "dot" and "scale" in color and color["scale"] is None
+    dots = chart.layer[circles[0]].data.set_index("position")
+    assert all(dots.at[p, "dot"] == charts.LEVEL_DOT[levels[p]] for p in dots.index)
+    # 有比例尺的 color 只剩膠囊狀態，值域裡不會混進色碼
+    domains = [
+        layer["encoding"]["color"]["scale"]["domain"]
+        for layer in spec["layer"]
+        if (layer.get("encoding", {}).get("color") or {}).get("scale")
+    ]
+    assert domains and all(d == list(charts.STATES) for d in domains)
+
+
+def _mark(layer: dict) -> str:
+    mark = layer.get("mark")
+    return mark.get("type") if isinstance(mark, dict) else mark
 
 
 def test_candidate_missing_defense_is_not_reported_as_model(inputs, sc):
@@ -283,3 +329,16 @@ def test_defense_missing_matches_fake_table(inputs):
     for pid, pos in inputs.defense_missing:
         assert table.at[pid, pos] == 0.0
     assert ("FK001", "C") not in inputs.defense_missing
+
+
+def test_lineup_table_shows_coach_level_column():
+    """陣容比較表第一欄是教練重視（和側欄同一組字），DH 沒有守備偏好標 —。
+
+    底色由 `charts.change_state` 決定，和球場圖膠囊同一套規則（見上面的測試）。
+    """
+    at = AppTest.from_file(str(ROOT / "src/roster_ready/app.py"), default_timeout=60).run()
+    assert not at.exception
+    lineup = next(d.value for d in at.dataframe if "缺陣後・加權" in d.value.columns)
+    assert lineup.columns[0] == "教練重視"
+    assert lineup.at["DH 指定打擊", "教練重視"] == "—"
+    assert set(lineup["教練重視"].drop("DH 指定打擊")) <= set(coach.LEVEL_LABELS.values())

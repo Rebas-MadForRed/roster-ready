@@ -12,6 +12,19 @@
   --rr-primary: #0071e3;
   --rr-primary-ink: #0058b9;
   --rr-primary-soft: #e8f0fb;
+  /* 語意色（Apple 系統色）：一種顏色只代表一件事。值和 charts.py 的同名常數一致。
+     教練偏好：橘＝重打擊、灰＝平衡、青＝重守備。圓點用系統色，文字用加深版（白底對比 ≥ 4.5）。 */
+  --rr-offense: #ff9500;
+  --rr-offense-ink: #c93400;
+  --rr-balanced: #8e8e93;
+  --rr-balanced-ink: #636366;
+  --rr-defense: #30b0c7;
+  --rr-defense-ink: #007a8a;
+  /* 換人類型：藍＝移防、紫＝新進先發（底色和球場圖膠囊、表格一致） */
+  --rr-moved: #0071e3;
+  --rr-moved-soft: #dbe7f7;
+  --rr-new: #5856d6;
+  --rr-new-soft: #e8e7fb;
   --rr-shadow-hairline: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
   --rr-shadow-control: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
   --rr-shadow-thumb: 0 3px 8px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
@@ -178,6 +191,27 @@ h3 {
 [data-testid="stButtonGroup"] button[data-variant="segmented_control"][aria-checked="true"] p {
   font-weight: 600;
   color: var(--rr-ink);
+}
+/* 側欄「各守位重視什麼」：選中的那段用偏好色（文字＋圓點），和球場圖位置代號旁的圓點對應。
+   按鈕順序固定是 coach.LEVELS：重打擊、平衡、重守備。 */
+.st-key-levels_group [role="radiogroup"] > button[aria-checked="true"] p::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: currentColor;
+}
+.st-key-levels_group [role="radiogroup"] > button:nth-child(1)[aria-checked="true"] p {
+  color: var(--rr-offense-ink);
+}
+.st-key-levels_group [role="radiogroup"] > button:nth-child(2)[aria-checked="true"] p {
+  color: var(--rr-balanced-ink);
+}
+.st-key-levels_group [role="radiogroup"] > button:nth-child(3)[aria-checked="true"] p {
+  color: var(--rr-defense-ink);
 }
 
 /* ---------- 分頁：iOS 分段切換 ---------- */
@@ -441,6 +475,25 @@ h3 {
   border-radius: 6px;
   padding: 1px 7px;
   vertical-align: 3px;
+}
+/* 理由卡標題旁的換人類型標籤：藍＝移防、紫＝新進先發，和球場圖膠囊同色 */
+.rr-tag {
+  display: inline-block;
+  font-family: var(--rr-font-display);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #ffffff;
+  border-radius: 6px;
+  padding: 1px 7px;
+  margin-left: 0.5rem;
+  vertical-align: 4px;
+}
+.rr-tag-moved {
+  background: var(--rr-moved);
+}
+.rr-tag-new {
+  background: var(--rr-new);
 }
 
 /* ---------- 球員資訊視窗（st.dialog，設計系統 PlayerSheet） ---------- */

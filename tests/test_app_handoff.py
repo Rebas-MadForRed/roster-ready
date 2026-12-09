@@ -70,7 +70,7 @@ def test_app_starts_from_roster_status_and_fixed(monkeypatch, src):
     # 名單上不可用的人不能選成缺陣；固定先發照名單套用（平常 C 是假捕手甲）。
     assert "FK005" not in absent_options(at) and "FK004" in absent_options(at)
     lineup = next(d.value for d in at.dataframe if "缺陣後・加權" in d.value.columns)
-    assert set(lineup.iloc[0]) == {"假捕手乙"}
+    assert set(lineup.drop(columns="教練重視").iloc[0]) == {"假捕手乙"}
 
 
 @pytest.mark.parametrize(

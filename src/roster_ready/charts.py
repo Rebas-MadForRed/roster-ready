@@ -127,8 +127,16 @@ PILL_H = 50
 FIELD_LINE = "#c7c7cc"
 FIELD_FILL = "#f5f5f7"
 CARD = "#ffffff"
-CHANGED = "#dbe7f7"
-CHANGED_STROKE = "#9fbbe0"
+# 語意色（Apple 系統色），和 theme.css 的 --rr-* 同值；一種顏色只代表一件事。
+# 換人類型：藍＝移防（基準裡有先發、換了守位）、紫＝新進先發（從板凳或補強進來）。
+MOVED = "#dbe7f7"
+MOVED_STROKE = "#5e9be6"
+NEW = "#e8e7fb"
+NEW_STROKE = "#8d8be6"
+# 教練偏好：圓點用系統色。DH 沒有守備偏好，不畫圓點。
+LEVEL_DOT = {"offense": "#ff9500", "balanced": "#8e8e93", "defense": "#30b0c7"}
+LEVEL_INK = {"offense": "#c93400", "balanced": "#636366", "defense": "#007a8a"}
+STATES = ("same", "moved", "new", "empty")
 ERROR_BG = "#fdecec"
 ERROR_INK = "#b3261e"
 WARN_BG = "#fff6dc"
@@ -141,6 +149,19 @@ FIXED_LABEL = "固定"
 def text_width(text: str, size: float) -> float:
     """估計文字寬度（像素）：中日韓字與 emoji 一字一個字級寬，其他約 0.56 個。"""
     return sum(size if ord(ch) > 255 else size * 0.56 for ch in text)
+
+
+def change_state(base: Mapping[str, str | None], now: Mapping[str, str | None], pos: str) -> str:
+    """`now` 的這個守位和 `base` 比。
+
+    same 沒換人；moved 基準裡的先發換來這裡；new 基準裡不是先發；empty 排不滿。
+    """
+    pid = now.get(pos)
+    if not pid:
+        return "empty"
+    if base.get(pos) == pid:
+        return "same"
+    return "moved" if pid in {p for p in base.values() if p} else "new"
 
 
 def field_moves(
@@ -164,19 +185,23 @@ def field_data(
     *,
     gone_label: str = "缺陣",
     fixed: tuple[str, ...] = (),
+    levels: Mapping[str, str] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """球場圖各圖層的資料：膠囊、缺陣註記、單點依賴、固定先發、移防箭頭。
 
     `base` 是比較基準（健康基準或「不補強」），`now` 是要畫的配置；值為 None 表示這席排不滿。
+    膠囊的 `state`：same 沒換人、moved 基準裡的先發換到這裡、new 基準裡不是先發、empty 排不滿。
+    `levels` 是各守位的教練偏好（coach.LEVELS），位置代號旁畫對應顏色的圓點。
     `absent` 裡的人原本守的位置加灰字註記（`gone_label`，名單設定用「不可上場」）；
     `fixed` 是名單設定固定先發的守位，膠囊上緣加「固定」。
     """
     pills, notes, badges, pins = [], [], [], []
+    levels = levels or {}
     halves: dict[str, float] = {}  # 每個膠囊的半寬（畫布單位），箭頭依實際邊界裁切
     for pos, (x, y) in FIELD_XY.items():
         pid = now.get(pos)
         name = names.get(pid, pid) if pid else EMPTY_LABEL
-        state = "empty" if not pid else ("changed" if base.get(pos) != pid else "same")
+        state = change_state(base, now, pos)
         half = max(84.0, text_width(name, 17) / FIELD_K + 28) / 2
         halves[pos] = half
         pills.append(
@@ -193,6 +218,8 @@ def field_data(
                 "y2": y + PILL_H / 2,
                 "pos_y": y - 9,
                 "name_y": y + 11,
+                "level": levels.get(pos, "") if pos != "DH" else "",
+                "dot_x": x - (text_width(pos, 12) / 2 + 8) / FIELD_K,
             }
         )
         gone = base.get(pos)
@@ -349,21 +376,23 @@ def field_chart(data: Mapping[str, pd.DataFrame], label: str = "守備位置圖"
     Streamlit：`st.altair_chart(chart, on_select=..., selection_mode="player")`。
     """
     pills, notes, badges = data["pills"], data["notes"], data["badges"]
+    domain = list(STATES)
     fill = alt.Color(
         "state:N",
-        scale=alt.Scale(domain=["same", "changed", "empty"], range=[CARD, CHANGED, ERROR_BG]),
+        scale=alt.Scale(domain=domain, range=[CARD, MOVED, NEW, ERROR_BG]),
         legend=None,
     )
     stroke = alt.Stroke(
         "state:N",
-        scale=alt.Scale(
-            domain=["same", "changed", "empty"], range=["#d8d8dc", CHANGED_STROKE, ERROR_INK]
-        ),
+        scale=alt.Scale(domain=domain, range=["#d8d8dc", MOVED_STROKE, NEW_STROKE, ERROR_INK]),
         legend=None,
+    )
+    stroke_width = alt.StrokeWidth(
+        "state:N", scale=alt.Scale(domain=domain, range=[1, 1.5, 1.5, 1.5]), legend=None
     )
     text_color = alt.Color(
         "state:N",
-        scale=alt.Scale(domain=["same", "changed", "empty"], range=[INK, INK, ERROR_INK]),
+        scale=alt.Scale(domain=domain, range=[INK, INK, INK, ERROR_INK]),
         legend=None,
     )
     box = {"x": _fx("x1"), "x2": "x2:Q", "y": _fy("y1"), "y2": "y2:Q"}
@@ -379,11 +408,22 @@ def field_chart(data: Mapping[str, pd.DataFrame], label: str = "守備位置圖"
         ]
     layers += [
         alt.Chart(pills)
-        .mark_rect(cornerRadius=12, strokeWidth=1)
-        .encode(**box, fill=fill, stroke=stroke),
+        .mark_rect(cornerRadius=12)
+        .encode(**box, fill=fill, stroke=stroke, strokeWidth=stroke_width),
         alt.Chart(pills)
         .mark_text(fontSize=12, fontWeight=600, color=INK_MUTED, baseline="middle")
         .encode(x=_fx("x"), y=_fy("pos_y"), text="position:N"),
+    ]
+    dots = pills[pills["level"] != ""]
+    if not dots.empty:
+        # 直接給色碼（scale=None）：圖層共用 color 比例尺，用 level 當比例尺會把名字也染色
+        dots = dots.assign(dot=dots["level"].map(LEVEL_DOT))
+        layers.append(
+            alt.Chart(dots)
+            .mark_circle(size=50, opacity=1)
+            .encode(x=_fx("dot_x"), y=_fy("pos_y"), color=alt.Color("dot:N", scale=None))
+        )
+    layers += [
         alt.Chart(pills)
         .mark_text(fontSize=17, fontWeight=600, baseline="middle")
         .encode(x=_fx("x"), y=_fy("name_y"), text="name:N", color=text_color),
