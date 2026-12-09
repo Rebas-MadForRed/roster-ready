@@ -335,6 +335,8 @@ def main():
             args.model_version,
             quality_csv,
             rating_source=rating_source,
+            args.quality_csv,
+            rating_source=args.rating_source,
             synthetic=args.synthetic,
             purpose=args.purpose,
             shrink_innings=args.shrink_innings,
