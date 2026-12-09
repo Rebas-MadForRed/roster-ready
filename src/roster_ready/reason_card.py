@@ -21,18 +21,27 @@ from dataclasses import dataclass
 
 from roster_ready import coach, scenario
 from roster_ready import solver as sv
+from roster_ready.cpbl.defense_v2 import QUALITY_NOTES
 from roster_ready.eligibility import FIELD_POSITIONS, OVERRIDE_ADD, POSITIONS
 
 # 樣本警示：這個守位的累計先發少於此數時標「低樣本」。
 # ⚠ 暫定值，待人決定（和 D10 守備信任的收縮規則一起定）；只影響提示文字，不影響求解。
 LOW_SAMPLE_STARTS = 20
+PREFERENCE_NOTE = "偏好分表示教練願意用多少進攻去換守備，並非預估少失分。"
+
 
 # 不論情境都要附的限制說明（architecture.md「資料限制」）。
-STANDING_NOTES: tuple[str, ...] = (
-    "進攻用固定 Marcel 點估計，沒有可信區間；代價只計進攻。",
-    "守備信任分數衡量的是守位經驗，不是守備品質；偏好分是教練設定，不是預估少失分。",
-    "2023、2024 沒有逐打席守備陣容，守位資格與守備信任只用 2025–2026 截止日前的紀錄。",
-)
+def standing_notes(inputs: scenario.Inputs) -> tuple[str, ...]:
+    defense = (
+        "守備指數由 80% 守備品質與 20% 守位經驗組成。"
+        if inputs.defense_v2_method
+        else "守備信任分數衡量守位經驗。"
+    )
+    return (
+        "進攻用固定 Marcel 點估計，沒有可信區間；代價只計進攻。",
+        defense + PREFERENCE_NOTE,
+        "守位資格與經驗使用 2025–2026 截止日前的逐打席守備紀錄。",
+    )
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,7 @@ class Side:
     trust_missing: bool  # 守備信任分數缺資料（NaN），求解時以 0 代理
     weight: float | None
     preference: float  # weight × trust；DH 為 0
+    quality_note: str = ""
 
     @property
     def is_dh(self) -> bool:
@@ -173,7 +183,17 @@ def _side(report: scenario.Report, player_id: str, position: str) -> Side:
     # 或分數是 NaN。先發 0 場但有分數（例如人工假設的守位）照實顯示分數，另以低樣本提示。
     missing = math.isnan(raw) or (player_id, position) in inputs.defense_missing
     trust = 0.0 if math.isnan(raw) else raw  # 求解時缺資料以 0 代理（solver.build_scores）
-    return Side(player_id, position, batting, trust, missing, weight, weight * trust)
+    status = inputs.defense_quality_status.get((player_id, position), "")
+    return Side(
+        player_id,
+        position,
+        batting,
+        trust,
+        missing,
+        weight,
+        weight * trust,
+        QUALITY_NOTES.get(status, ""),
+    )
 
 
 def _starts(report: scenario.Report, player_id: str, position: str) -> int | None:
@@ -243,8 +263,10 @@ def _warnings(report: scenario.Report, player_id: str, position: str) -> tuple[s
     starts = _starts(report, player_id, position)
     side = _side(report, player_id, position)
     if side.trust_missing:
-        out.append("這個守位的守備信任分數缺資料，求解時以 0（同守位平均）代理")
-    elif starts is not None and starts < LOW_SAMPLE_STARTS:
+        out.append(f"這個守位的{report.inputs.defense_label}缺資料，求解時以 0（同守位平均）代理")
+    if side.quality_note:
+        out.append(side.quality_note)
+    if not side.trust_missing and starts is not None and starts < LOW_SAMPLE_STARTS:
         out.append(f"低樣本：這個守位累計先發 {starts} 場（少於 {LOW_SAMPLE_STARTS} 場）")
     return tuple(out)
 

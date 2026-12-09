@@ -104,7 +104,7 @@ def git_provenance(source):
     return commit, bool(status.strip())
 
 
-def write_export(scores, metadata, target):
+def write_export(scores, metadata, target, *, columns=COLUMNS):
     """Stage the pair before publishing it, with one writer per version."""
     target_meta = target.with_suffix(".meta.json")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +122,7 @@ def write_export(scores, metadata, target):
         with TemporaryDirectory(dir=target.parent) as temp:
             staged = Path(temp) / target.name
             staged_meta = staged.with_suffix(".meta.json")
-            scores[COLUMNS].to_parquet(staged, index=False)
+            scores[columns].to_parquet(staged, index=False)
             staged_meta.write_text(
                 json.dumps(metadata, indent=2, allow_nan=False) + "\n", encoding="utf-8"
             )
@@ -137,19 +137,7 @@ def write_export(scores, metadata, target):
     return target, target_meta
 
 
-def export(
-    root,
-    cutoff,
-    model_version,
-    *,
-    purpose,
-    metric="defensive-pa",
-    clip=2.0,
-    seasons=None,
-    shrinkage_k=0.0,
-):
-    if purpose not in ("demo", "backtest"):
-        raise ValueError("Purpose must be demo or backtest")
+def read_source(root, cutoff, model_version):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model_version):
         raise ValueError("Model version must be a filename stem")
     day = date.fromisoformat(cutoff)
@@ -173,12 +161,31 @@ def export(
         digest = hashlib.file_digest(file, "sha256").hexdigest()
         file.seek(0)
         table = pd.read_parquet(file)
+    with projection.open("rb") as file:
+        projection_sha = hashlib.file_digest(file, "sha256").hexdigest()
+    return table, target_season, fielding.relative_to(root).as_posix(), digest, projection_sha
+
+
+def export(
+    root,
+    cutoff,
+    model_version,
+    *,
+    purpose,
+    metric="defensive-pa",
+    clip=2.0,
+    seasons=None,
+    shrinkage_k=0.0,
+):
+    if purpose not in ("demo", "backtest"):
+        raise ValueError("Purpose must be demo or backtest")
+    table, target_season, fielding_path, digest, projection_sha = read_source(
+        root, cutoff, model_version
+    )
     seasons = tuple(seasons) if seasons is not None else None
     scores, groups = score_trust(
         table, cutoff, metric=metric, clip=clip, seasons=seasons, shrinkage_k=shrinkage_k
     )
-    with projection.open("rb") as file:
-        projection_sha = hashlib.file_digest(file, "sha256").hexdigest()
     source = Path(__file__).resolve()
     source_sha = hashlib.sha256(source.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
     commit, dirty = git_provenance(source)
@@ -217,7 +224,7 @@ def export(
         target_season=target_season,
         cutoff_date=cutoff,
         model_version=model_version,
-        fielding_source=dict(path=fielding.relative_to(root).as_posix(), sha256=digest),
+        fielding_source=dict(path=fielding_path, sha256=digest),
         projection_sha256=projection_sha,
         method=settings,
         standardization=dict(

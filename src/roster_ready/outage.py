@@ -27,6 +27,7 @@ from pathlib import Path
 
 from roster_ready import coach, eligibility, handoff, scenario
 from roster_ready import solver as sv
+from roster_ready.cpbl.defense_v2 import QUALITY_NOTES
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -151,9 +152,13 @@ def report_text(
         proxied = sorted(used & defense_missing, key=lambda x: POSITIONS.index(x[1]))
         if proxied:
             lines.append(
-                "上表守備信任分數缺資料、以 0（同守位平均）代理："
+                f"上表{report.inputs.defense_label}缺資料、以 0（同守位平均）代理："
                 + "、".join(f"{pos} {names[pid]}" for pid, pos in proxied)
             )
+        for pid, pos in sorted(used, key=lambda pair: (POSITIONS.index(pair[1]), pair[0])):
+            status = report.inputs.defense_quality_status.get((pid, pos), "")
+            if note := QUALITY_NOTES.get(status):
+                lines.append(f"  {pos} {names[pid]}：{note}")
         lines.append("")
         for title, weighted in (("加權", True), ("純打擊", False)):
             moves = report.moves(weighted=weighted)
@@ -241,7 +246,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             absent=absent,
         )
         report = scenario.run(inputs, sc)
-    except ValueError as e:  # HandoffError 也是 ValueError
+        if not args.fake and inputs.defense_v2_note:
+            notes += (inputs.defense_v2_note,)
+    except (OSError, ValueError) as e:  # HandoffError 也是 ValueError
         print(f"錯誤：{e}", file=sys.stderr)
         return 2
     label = f"{chosen.setting_id}{'（範例，不是建議值）' if chosen.is_example else ''}"
