@@ -25,13 +25,18 @@ DETAIL_COLUMNS = [
     "quality_contribution",
     "experience_contribution",
 ]
-DEFAULT_EXPERIENCE_WEIGHT = 0.20
-MAX_EXPERIENCE_WEIGHT = 0.40
+ALGORITHM = "uzr-experience-v2"
+EXPERIENCE_WEIGHT = 0.20
+QUALITY_WEIGHT = 0.80
 DEFAULT_SHRINK_INNINGS = 500.0
 CLIP = 2.0
 MEASURED = "measured"
 MISSING_PLAYER = "player_unmeasured"
 MISSING_POSITION = "position_unmeasured"
+QUALITY_NOTES = {
+    MISSING_PLAYER: "缺球員評價，品質部分採同守位平均",
+    MISSING_POSITION: "缺聯盟基準，守備指數採 0",
+}
 
 
 def read_snapshot(contents, cutoff):
@@ -108,9 +113,7 @@ def standardize_quality(ratings, shrink_innings):
     return pd.concat(scored, ignore_index=True), references
 
 
-def score_defense(fielding, ratings, cutoff, *, experience_weight, shrink_innings):
-    if not np.isfinite(experience_weight) or not 0 <= experience_weight <= MAX_EXPERIENCE_WEIGHT:
-        raise ValueError("Experience weight must be between 0 and 0.40")
+def score_defense(fielding, ratings, cutoff, *, shrink_innings):
     if not np.isfinite(shrink_innings) or shrink_innings < 0:
         raise ValueError("Shrinkage innings must be finite and nonnegative")
     experience, _ = defense_trust.score_trust(fielding, cutoff, clip=CLIP)
@@ -126,11 +129,9 @@ def score_defense(fielding, ratings, cutoff, *, experience_weight, shrink_inning
     combined["experience_z"] = combined["experience_z"].fillna(0.0)
     combined["quality_reliability"] = combined["quality_reliability"].fillna(0.0)
     combined["quality_contribution"] = (
-        (1 - experience_weight)
-        * combined["quality_z"].fillna(0.0)
-        * combined["quality_reliability"]
+        QUALITY_WEIGHT * combined["quality_z"].fillna(0.0) * combined["quality_reliability"]
     )
-    combined["experience_contribution"] = experience_weight * combined["experience_z"].where(
+    combined["experience_contribution"] = EXPERIENCE_WEIGHT * combined["experience_z"].where(
         comparable, 0.0
     )
     combined["score"] = combined["quality_contribution"] + combined["experience_contribution"]
@@ -147,7 +148,6 @@ def export(
     rating_source,
     synthetic,
     purpose,
-    experience_weight=DEFAULT_EXPERIENCE_WEIGHT,
     shrink_innings=DEFAULT_SHRINK_INNINGS,
 ):
     if purpose not in ("demo", "backtest"):
@@ -167,7 +167,6 @@ def export(
         fielding,
         ratings,
         cutoff,
-        experience_weight=experience_weight,
         shrink_innings=shrink_innings,
     )
     players_path = root / "data/processed/players.parquet"
@@ -179,9 +178,9 @@ def export(
     if not scores["quality_status"].eq(MEASURED).any():
         raise ValueError("No comparable measured ratings match the handoff player IDs")
     settings = {
-        "algorithm": "uzr-experience-v2",
-        "experience_weight": experience_weight,
-        "quality_weight": 1 - experience_weight,
+        "algorithm": ALGORITHM,
+        "experience_weight": EXPERIENCE_WEIGHT,
+        "quality_weight": QUALITY_WEIGHT,
         "shrink_innings": shrink_innings,
         "clip": CLIP,
         "ratings_cutoff": snapshot,
@@ -242,23 +241,35 @@ def export(
     )
 
 
-def rating_method(metadata):
+def rating_method(metadata, columns, version):
     method = metadata.get("method")
-    if not isinstance(method, dict) or method.get("algorithm") != "uzr-experience-v2":
+    details = set(DETAIL_COLUMNS)
+    if not isinstance(method, dict) or method.get("algorithm") != ALGORITHM:
+        if "-v2-" in version or details.intersection(columns):
+            raise ValueError(f"Defense v2 metadata requires method.algorithm = {ALGORITHM}")
         return None
+    if missing := details.difference(columns):
+        raise ValueError(f"Defense v2 scores are missing columns: {sorted(missing)}")
     experience = method.get("experience_weight")
     quality = method.get("quality_weight")
     if (
         type(experience) not in (int, float)
         or type(quality) not in (int, float)
-        or not 0 <= experience <= MAX_EXPERIENCE_WEIGHT
-        or not np.isclose(quality, 1 - experience)
+        or experience != EXPERIENCE_WEIGHT
+        or quality != QUALITY_WEIGHT
     ):
-        raise ValueError("Defense v2 metadata contains invalid weights")
-    if type(method.get("synthetic")) is not bool or not isinstance(
-        method.get("ratings_source"), str
+        raise ValueError("Defense v2 requires fixed 80% quality and 20% experience weights")
+    source = method.get("ratings_source")
+    if (
+        type(method.get("synthetic")) is not bool
+        or not isinstance(source, str)
+        or not source.strip()
     ):
         raise ValueError("Defense v2 metadata requires the rating source and synthetic flag")
+    shrink = method.get("shrink_innings")
+    clip = method.get("clip")
+    if type(shrink) not in (float, int) or not np.isfinite(shrink) or shrink < 0 or clip != CLIP:
+        raise ValueError("Defense v2 metadata contains an invalid shrinkage or clip setting")
     try:
         snapshot = date.fromisoformat(method["ratings_cutoff"])
     except (KeyError, TypeError, ValueError) as error:
@@ -281,33 +292,6 @@ def describe(method):
     )
 
 
-def report_notes(meta_path, parquet_path, report):
-    metadata = json.loads(meta_path.read_text(encoding="utf-8"))
-    if rating_method(metadata) is None:
-        return ()
-    notes = []
-    if report.outage.feasible:
-        details = pd.read_parquet(parquet_path, columns=[*KEY, "quality_status"]).set_index(KEY)
-        references = metadata["standardization"]["quality_reference"]
-        lineup = report.outage.weighted.best.assignment
-        names = report.inputs.names
-        uncertain = []
-        for position, player in lineup.items():
-            if position not in FIELD_POSITIONS:
-                continue
-            fallback = (
-                MISSING_PLAYER if references.get(position, {}).get("sd") else MISSING_POSITION
-            )
-            status = details["quality_status"].get((player, position), fallback)
-            if status == MISSING_PLAYER:
-                uncertain.append(f"{names[player]}（{position}，缺評價）")
-            elif status == MISSING_POSITION:
-                uncertain.append(f"{names[player]}（{position}，缺聯盟基準）")
-        if uncertain:
-            notes.append("守備評價採中性值：" + "、".join(uncertain))
-    return tuple(notes)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
@@ -317,7 +301,6 @@ def main():
     parser.add_argument("--rating-source", required=True)
     parser.add_argument("--synthetic", action="store_true")
     parser.add_argument("--purpose", choices=("demo", "backtest"), required=True)
-    parser.add_argument("--experience-weight", type=float, default=DEFAULT_EXPERIENCE_WEIGHT)
     parser.add_argument("--shrink-innings", type=float, default=DEFAULT_SHRINK_INNINGS)
     args = parser.parse_args()
     try:
@@ -329,7 +312,6 @@ def main():
             rating_source=args.rating_source,
             synthetic=args.synthetic,
             purpose=args.purpose,
-            experience_weight=args.experience_weight,
             shrink_innings=args.shrink_innings,
         )
     except (OSError, ValueError) as error:

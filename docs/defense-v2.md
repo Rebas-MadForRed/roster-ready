@@ -1,12 +1,12 @@
 # CPBL defensive valuation v2
 
-V2 combines measured UZR and experience at the same position. The default is 80% quality and 20% experience. The experience coefficient accepts 0–40%. The coach’s existing position weights still determine how much the composite score affects the lineup objective.
+V2 combines measured UZR and experience at the same position. The coefficients are fixed at 80% quality and 20% experience. The coach’s existing position weights still determine how much the composite score affects the lineup objective.
 
 ## Scoring
 
 - Convert cumulative UZR and defensive outs to UZR per 1,080 innings. Standardize those rates within each position using the league snapshot, weighted by defensive outs. Clip the standardized value to ±2, then shrink it toward zero by the fraction `innings / (innings + k)`. The provisional default is `k = 500 innings`.
-- Use the existing position-specific `log1p(defensive PA)` score for experience. Add the two weighted contributions. A missing player rating contributes zero quality and keeps its configured experience share. A position with no usable league reference contributes zero overall.
-- The Parquet includes each component, quality reliability, defensive outs, and whether the case has a measured player rating or a usable league reference. The terminal report flags missing measured quality in the recommended lineup. The composite is a standardized index for the coach’s objective.
+- Use the existing position-specific `log1p(defensive PA)` score for experience. Add the two weighted contributions. A missing player rating contributes zero quality and keeps its weighted experience contribution. A position with no usable league reference contributes zero overall.
+- The Parquet includes each component, quality reliability, defensive outs, and whether the case has a measured player rating or a usable league reference. The terminal report, player profile, and reason cards flag missing measured quality. Outage JSON identifies the UZR source and synthetic flag separately from the Rebas Open Data inputs. The composite is a standardized index for the coach’s objective.
 
 ## Supply a league rating snapshot
 
@@ -30,7 +30,7 @@ Run from `roster-ready-def-v2` and point `--root` at an existing A/B handoff wit
 ```powershell
 uv run python -m roster_ready.cpbl.defense_v2 --root artifacts/case --cutoff 2026-07-01 `
   --model-version "<fixed-Marcel-version>" --quality-csv "data/manual/quality.csv" `
-  --rating-source "Rebas UZR, dated league export" --purpose demo --experience-weight 0.20
+  --rating-source "Rebas UZR, dated league export" --purpose demo
 ```
 
 Set `--synthetic` when using invented ratings. Synthetic inputs are accepted for demos and rejected in backtest mode. The command prints the Parquet and companion metadata paths. Pass the new Parquet filename stem as `--defense-version` to the outage CLI.
@@ -41,4 +41,4 @@ uv run python -X utf8 -m roster_ready.outage --root artifacts/case --team "<Reba
   --defense-version "<new defense version>" --a 4.18 --setting example_balanced --absent "<player ID>"
 ```
 
-Run `uv run pytest tests/test_cpbl_defense_v2.py` for the synthetic export and lineup checks. The same handoff options work in the Streamlit app after `streamlit run src/roster_ready/app.py --`. The app displays the rating source and flags synthetic ratings. A real CPBL evaluation requires a dated league UZR export. The selected 20% experience share and the 500-inning shrinkage setting still need to be evaluated on held-out games.
+Run `uv run pytest tests/test_cpbl_defense_v2.py` for the synthetic export and lineup checks. The same handoff options work in the Streamlit app after `streamlit run src/roster_ready/app.py --`. The app displays the rating source and flags synthetic ratings. A real CPBL evaluation requires a dated league UZR export. The fixed weights and the 500-inning shrinkage setting still need to be evaluated on held-out games. Regenerate earlier v2 exports that used other weights.

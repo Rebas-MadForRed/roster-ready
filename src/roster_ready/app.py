@@ -616,7 +616,7 @@ def outage_body(report: scenario.Report) -> None:
         f"{cost['preference_outage']:+.3f}",
         delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f}",
         delta_color="off",
-        help="守備重視權重 × 守備信任分數，代表教練偏好，不是預估少失分；不和進攻相加。",
+        help=f"守備重視權重 × {report.inputs.defense_label}。偏好分和進攻得分分開呈現。",
     )
 
     st.subheader("陣容比較")
@@ -792,6 +792,8 @@ def player_dialog(info: player.Profile, can_simulate: bool, *, defense_v2: bool 
             else f"{info.defense_trust:+.1f}{unit}"
         )
         label = "守備指數" if defense_v2 else "守備信任"
+        if info.quality_note:
+            trust += f"（{info.quality_note}）"
         rows.append((f"{info.position} {label}", trust))
         rows.append((f"{info.position} 目前設定", info.level or "—"))
     with st.container(key="sheet_facts", gap=None):
@@ -811,6 +813,8 @@ def player_dialog(info: player.Profile, can_simulate: bool, *, defense_v2: bool 
                 "來源": [r.source for r in info.eligible],
             }
         )
+        if defense_v2:
+            frame["評價備註"] = [r.quality_note for r in info.eligible]
         st.dataframe(
             frame,
             hide_index=True,
@@ -1031,7 +1035,8 @@ def candidates_section(result: reinforcement.Comparison) -> None:
             )
         if c.defense_missing:
             notes.append(
-                f"{c.name}：{'、'.join(c.defense_missing)} 沒有守備信任分數，以 0（平均）代理。"
+                f"{c.name}：{'、'.join(c.defense_missing)} 沒有"
+                f"{result.base.report.inputs.defense_label}，以 0（平均）代理。"
             )
     title = "候選人資料（可守守位、能力來源）" + (f"・{len(notes)} 則備註" if notes else "")
     with st.expander(title):
@@ -1222,10 +1227,10 @@ def explain_tab(
         rows = reason_card.settings_rows(expl, setting_id, EXAMPLE_NAMES)
         rows.insert(1, ("情境", CASE_KINDS[case_kind]))
         st.markdown("\n".join(f"- **{k}**：{v}" for k, v in rows))
-        st.caption(" ".join(reason_card.STANDING_NOTES))
+        st.caption(" ".join(reason_card.standing_notes(inputs)))
 
     st.subheader("為什麼換人")
-    defense_label = "守備指數" if inputs.defense_v2_note else "守備信任"
+    defense_label = inputs.defense_label
     if not expl.changed:
         st.info("和健康基準相比沒有守位換人。", icon=ICON_INFO)
     for card in expl.changed:
@@ -1301,7 +1306,10 @@ def why_card(card: reason_card.Card, names: dict[str, str], defense_label: str) 
 def _trust(side: reason_card.Side) -> str:
     if side.trust is None:
         return "—"
-    return "缺資料（以 0 代理）" if side.trust_missing else _num(side.trust, 1)
+    if side.trust_missing:
+        return "缺資料（以 0 代理）"
+    value = _num(side.trust, 1)
+    return f"{value}（{side.quality_note}）" if side.quality_note else value
 
 
 def _no_alternative(card: reason_card.Card) -> str:

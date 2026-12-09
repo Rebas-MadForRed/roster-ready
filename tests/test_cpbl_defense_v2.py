@@ -1,12 +1,23 @@
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from roster_ready import backtest, eligibility, handoff, outage
+from roster_ready import (
+    backtest,
+    coach,
+    eligibility,
+    handoff,
+    outage,
+    outage_export,
+    player,
+    reason_card,
+    scenario,
+)
 from roster_ready.cpbl import defense_v2 as v2
 
 CUTOFF = "2026-07-01"
@@ -35,27 +46,22 @@ def test_quality_can_reverse_experience_and_missing_quality_is_neutral(tmp_path)
     source = handoff.write_fake(tmp_path)
     fielding = pd.read_parquet(source.fielding)
     ratings, _ = v2.read_snapshot((HEADER + CATCHERS + SHORTSTOPS).encode(), CUTOFF)
-    scored, references = v2.score_defense(
-        fielding, ratings, CUTOFF, experience_weight=0.40, shrink_innings=500
-    )
+    scored, references = v2.score_defense(fielding, ratings, CUTOFF, shrink_innings=500)
     by_pair = scored.set_index(["player_id", "position"])
     veteran, challenger = by_pair.loc[("FK001", "C")], by_pair.loc[("FK002", "C")]
     assert veteran.experience_z > challenger.experience_z
-    # A lower share demonstrates a real reversal without changing the input players.
-    scores, _ = v2.score_defense(
-        fielding, ratings, CUTOFF, experience_weight=0.20, shrink_innings=500
+    assert veteran.score < challenger.score
+    assert veteran.quality_contribution == pytest.approx(
+        0.80 * veteran.quality_z * veteran.quality_reliability
     )
-    catchers = scores.loc[scores["position"].eq("C")].set_index("player_id")
-    assert catchers.loc["FK001", "score"] < catchers.loc["FK002", "score"]
+    assert veteran.experience_contribution == pytest.approx(0.20 * veteran.experience_z)
     assert veteran.quality_reliability == pytest.approx(900 / 1400)
     assert references["C"]["mean_uzr_per_120"] == pytest.approx(-6.4)
     missing = by_pair.loc[("FK005", "SS")]
     assert missing.quality_status == v2.MISSING_PLAYER
-    assert missing.score == pytest.approx(0.40 * missing.experience_z)
+    assert missing.score == pytest.approx(0.20 * missing.experience_z)
     unsupported = by_pair.loc[("FK003", "1B")]
     assert unsupported.quality_status == v2.MISSING_POSITION and unsupported.score == 0
-    with pytest.raises(ValueError, match="0.40"):
-        v2.score_defense(fielding, ratings, CUTOFF, experience_weight=0.41, shrink_innings=500)
 
 
 def test_v2_export_loads_for_demos_and_rejects_a_synthetic_real_backtest(
@@ -72,7 +78,6 @@ def test_v2_export_loads_for_demos_and_rejects_a_synthetic_real_backtest(
         rating_source="Synthetic unit-test ratings",
         synthetic=True,
         purpose="demo",
-        experience_weight=0.20,
     )
     metadata = json.loads(meta_path.read_bytes())
     assert metadata["method"]["ratings_cutoff"] == "2026-06-30"
@@ -109,9 +114,55 @@ def test_v2_export_loads_for_demos_and_rejects_a_synthetic_real_backtest(
     )
     assert any("每 1 點守備指數" in caption.value for caption in view.sidebar.caption)
 
+    assert any("守備指數由 80% 守備品質" in caption.value for caption in view.caption)
     rule = eligibility.load_rule(root / "config/eligibility.toml")
+    current = replace(source, defense_version=path.stem)
+    inputs = handoff.load(current, 4, rule).inputs
+    assert inputs.defense_quality_status["FK005", "SS"] == v2.MISSING_PLAYER
+    assert inputs.defense_quality_status["FK003", "1B"] == v2.MISSING_POSITION
+    assert inputs.defense.at["FK005", "SS"] != 0
+    assert ("FK005", "SS") not in inputs.defense_missing
+    assert ("FK003", "1B") not in inputs.defense_missing
+    scale = coach.load_level_scale(root / "config/coach_levels.toml")
+    sc = scenario.Scenario(dict.fromkeys(eligibility.POSITIONS, "balanced"), scale)
+    report = scenario.run(inputs, sc)
+    assert "缺球員評價" in reason_card._side(report, "FK005", "SS").quality_note
+    info = player.profile(report, "FK005", report.outage.weighted.best)
+    assert "缺球員評價" in next(row.quality_note for row in info.eligible if row.position == "SS")
+    payload = json.loads(outage_export.export_json(report))
+    assert payload["data"]["synthetic"]
+    assert payload["data"]["license"]["name"] == "ODC-By 1.0"
+    assert payload["data"]["defense_rating"] == {
+        "rating_source": "Synthetic unit-test ratings",
+        "ratings_cutoff": "2026-06-30",
+        "synthetic": True,
+        "license": None,
+        "note": "合成示範評價",
+    }
+    assert payload["assumptions"]["defense_v2_method"]["quality_weight"] == 0.80
     with pytest.raises(ValueError, match="合成守備評價"):
         backtest.load_real(backtest.fake_case(), tmp_path, source.model_version, path.stem, 4, rule)
+    original = metadata["method"].copy()
+    for algorithm in (None, "unknown"):
+        metadata["method"] = {key: value for key, value in original.items() if key != "algorithm"}
+        if algorithm is not None:
+            metadata["method"]["algorithm"] = algorithm
+        meta_path.write_text(json.dumps(metadata), encoding="utf-8")
+        with pytest.raises(handoff.HandoffError, match="requires method.algorithm"):
+            backtest.load_real(
+                backtest.fake_case(), tmp_path, source.model_version, path.stem, 4, rule
+            )
+    metadata["method"] = {**original, "experience_weight": 0.40, "quality_weight": 0.60}
+    meta_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(handoff.HandoffError, match="fixed 80%"):
+        handoff.load(current, 4, rule)
+    metadata["method"] = {**original, "synthetic": False, "ratings_source": "Partner UZR"}
+    meta_path.write_text(json.dumps(metadata), encoding="utf-8")
+    real = handoff.load(current, 4, rule).inputs
+    data = json.loads(outage_export.export_json(scenario.run(real, sc)))["data"]
+    assert not data["synthetic"]
+    assert data["defense_rating"]["rating_source"] == "Partner UZR"
+    assert data["defense_rating"]["license"] is None
     metadata["method"]["ratings_cutoff"] = "2026-07-02"
     meta_path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(ValueError, match="on or before"):
