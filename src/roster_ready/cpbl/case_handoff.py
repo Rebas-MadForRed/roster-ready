@@ -35,7 +35,7 @@ from pathlib import Path
 import pandas as pd
 
 from roster_ready import backtest, handoff
-from roster_ready.cpbl import defense_trust
+from roster_ready.cpbl import defense_trust, projections
 from roster_ready.eligibility import FIELDING_COLUMNS
 from roster_ready.real_cases import FIELDER_POSITIONS, SOURCE, Game, load_games
 
@@ -265,6 +265,55 @@ def stamp_projection(root: Path, model_version: str, cutoff: dt.date) -> str:
     return version
 
 
+CASE_INDEX = "data/processed/case_handoffs.json"
+
+
+def existing_defense(root: Path, cutoff: str, model_version: str) -> str | None:
+    """已經有同一份進攻版本、同一份 fielding（sha256 相同）的回測守備檔就沿用，回傳版本名。
+
+    重跑時 fielding 與進攻檔內容不變，`defense_trust.export` 會算出同一個版本而拒絕覆寫。
+    """
+    fielding = root / "data/processed/fielding" / f"{cutoff}.parquet"
+    with fielding.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    for path in sorted((root / "artifacts/defense").glob(f"trust-*-backtest-{cutoff}-*.meta.json")):
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        same = (
+            meta.get("model_version") == model_version
+            and meta.get("fielding_source", {}).get("sha256") == digest
+            and path.with_name(f"{meta['defense_version']}.parquet").exists()
+        )
+        if same:
+            return meta["defense_version"]
+    return None
+
+
+def team_names(games: list[Game]) -> dict[str, str]:
+    """team_id → 隊名（最近一場的寫法）。"""
+    names: dict[str, str] = {}
+    for game in games:
+        for side in SIDES:
+            names[game.data[f"{side}TeamId"]] = game.data[f"{side}Team"]
+    return names
+
+
+def write_index(root: Path, entries: list[dict]) -> Path:
+    """把這次產生的案例寫進案例索引（同 case_id 覆蓋），供 Streamlit 的案例選單讀。"""
+    path = root / CASE_INDEX
+    current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    merged = {e["case_id"]: e for e in current}
+    merged.update({e["case_id"]: e for e in entries})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            sorted(merged.values(), key=lambda e: e["case_id"]), ensure_ascii=False, indent=2
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parents[3]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -273,7 +322,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rebas", type=Path, default=root / "data/raw/rebas/extracted")
     parser.add_argument("--root", type=Path, default=root, help="交接檔寫到這個根目錄")
     parser.add_argument(
-        "--model-version", required=True, help="季前固定 Marcel 的版本（cpbl.projections 的輸出）"
+        "--model-version",
+        help="季前固定 Marcel 的版本；預設依案例球季用 cpbl.projections 的版本名",
     )
     args = parser.parse_args(argv)
 
@@ -281,23 +331,33 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [c for c in args.case if c not in cases]
     if unknown:
         parser.error(f"{args.cases.name} 沒有案例 {unknown}")
-    proj_path = args.root / "artifacts/projections" / f"{args.model_version}.parquet"
-    projected = set(pd.read_parquet(proj_path)["player_id"].astype(str))
-    meta = json.loads(proj_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
     games = load_games(args.rebas)
+    teams = team_names(games)
 
     out = args.root / "data/processed/players.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     players = players_table(games)
     players.to_parquet(out, index=False)
     print(f"players：{out}（{len(players)} 人）")
-    a = lineup_slot_pa(games, set(meta["train_seasons"]))
-    print(f"a（{meta['train_seasons']} 每隊每場打席 ÷ 9）：{a:.4f}")
+    names = dict(zip(players["player_id"], players["player_name"], strict=True))
 
+    entries = []
     for cid in args.case:
         case = cases[cid]
         day = dt.date.fromisoformat(case.absence_date)
-        print(f"\n{cid} {case.team_id} 缺陣日 {case.absence_date}")
+        base = args.model_version or projections.model_version(day.year)
+        proj_path = args.root / "artifacts/projections" / f"{base}.parquet"
+        if not proj_path.exists():
+            print(
+                f"\n{cid}：找不到 {proj_path.name}，"
+                f"先跑 cpbl.projections --target-season {day.year}"
+            )
+            return 2
+        projected = set(pd.read_parquet(proj_path)["player_id"].astype(str))
+        meta = json.loads(proj_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        a = lineup_slot_pa(games, set(meta["train_seasons"]))
+
+        print(f"\n{cid} {teams.get(case.team_id, case.team_id)}（{case.team_id}）缺陣日 {day}")
         fielding, report = fielding_table(games, day)
         path = args.root / "data/processed/fielding" / f"{case.absence_date}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -323,23 +383,44 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  視為投手未列入：{'、'.join(n for _, n in draft.pitchers)}")
         missing = [p for p in (*case.absent, *case.actual.values()) if p not in projected]
         if missing:
-            print(f"  ⚠ 缺陣球員或實際先發沒有進攻預測：{missing}")
+            print(f"  ⚠ 缺陣球員或實際先發沒有進攻預測：{[names.get(p, p) for p in missing]}")
 
-        version = stamp_projection(args.root, args.model_version, day)
-        print(f"  進攻：{version}（數值同 {args.model_version}）")
-        _, defense_meta = defense_trust.export(
-            args.root, case.absence_date, version, purpose="backtest"
-        )
-        defense_version = json.loads(Path(defense_meta).read_text(encoding="utf-8"))[
-            "defense_version"
-        ]
+        version = stamp_projection(args.root, base, day)
+        print(f"  進攻：{version}（數值同 {base}）")
+        defense_version = existing_defense(args.root, case.absence_date, version)
+        if defense_version is None:
+            _, defense_meta = defense_trust.export(
+                args.root, case.absence_date, version, purpose="backtest"
+            )
+            defense_version = json.loads(Path(defense_meta).read_text(encoding="utf-8"))[
+                "defense_version"
+            ]
         print(f"  守備：{defense_version}")
+        print(f"  a（{meta['train_seasons']} 每隊每場打席 ÷ 9）：{a:.4f}")
         print(
             "  回測：uv run python -m roster_ready.backtest"
             f" --cases {args.cases} --case {cid} --root {args.root}"
             f" --model-version {version} --defense-version {defense_version} --a {a:.4f}"
         )
-    print(f"\n資料來源：{SOURCE}")
+        entries.append(
+            {
+                "case_id": cid,
+                "team_id": case.team_id,
+                "team_name": teams.get(case.team_id, case.team_id),
+                "as_of_date": case.absence_date,
+                "cutoff_date": case.absence_date,
+                "model_version": version,
+                "defense_version": defense_version,
+                "a": round(a, 4),
+                "absent": list(case.absent),
+                "absent_names": [names.get(p, p) for p in case.absent],
+                "note": case.note,
+                "no_projection": [n for _, n, _ in draft.no_projection],
+            }
+        )
+    path = write_index(args.root, entries)
+    print(f"\n案例索引：{path}（Streamlit：app.py -- --case-index {CASE_INDEX}）")
+    print(f"資料來源：{SOURCE}")
     return 0
 
 

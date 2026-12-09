@@ -1,4 +1,9 @@
-"""Fit and evaluate a frozen 2026 CPBL fixed-Marcel projection."""
+"""Fit and evaluate a frozen preseason CPBL fixed-Marcel projection (default target 2026).
+
+`--target-season 2025` trains on 2023–2024 for the 2025 real cases (#24). Rebas data starts in
+2023, so earlier targets get fewer seasons; missing seasons are not zero-filled, the newest-first
+weights are truncated to the seasons available.
+"""
 
 from __future__ import annotations
 
@@ -29,10 +34,26 @@ from roster_ready.cpbl.rebas import (
 )
 from roster_ready.marcel import DEFAULT_WEIGHTS, fixed_preseason
 
-TRAIN_SEASONS = (2023, 2024, 2025)
-CUTOFF = date(2026, 1, 1)
+FIRST_SEASON = 2023  # Rebas Open Data 的第一季
+TARGET_SEASON = 2026
 PRIOR_PA = 200
-MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-runner-credit-v5"
+
+
+def train_seasons(target):
+    """Up to three seasons before the target, never before the first Rebas season."""
+    seasons = tuple(range(max(FIRST_SEASON, target - len(DEFAULT_WEIGHTS)), target))
+    if not seasons:
+        raise ValueError(f"No Rebas training season before {target}")
+    return seasons
+
+
+def model_version(target):
+    return f"cpbl-{target}-marcel-200pa-re24-runner-credit-v5"
+
+
+TRAIN_SEASONS = train_seasons(TARGET_SEASON)
+CUTOFF = date(TARGET_SEASON, 1, 1)
+MODEL_VERSION = model_version(TARGET_SEASON)
 EVENTS = ("other", "BB_HBP", "1B", "2B", "3B", "HR")
 RUNNER_ACTIONS = {"SB", "CS", "PO"}
 SHARED_ACTIONS = RUNNER_ACTIONS | {"CS_E"}
@@ -298,13 +319,14 @@ def event_values(plays, table):
     return totals / samples, samples
 
 
-def fit(seasons):
-    plays = [play for year in TRAIN_SEASONS for play in seasons[year][0]]
+def fit(seasons, train=TRAIN_SEASONS):
+    weights = DEFAULT_WEIGHTS[: len(train)]  # newest first; missing seasons are not zero-filled
+    plays = [play for year in train for play in seasons[year][0]]
     table, state_samples = expectancy(plays)
     values, event_samples = event_values(plays, table)
-    annual = [seasons[year][1] for year in reversed(TRAIN_SEASONS)]
+    annual = [seasons[year][1] for year in reversed(train)]
     league_counts = np.array([np.sum(list(counts.values()), axis=0) for counts in annual])
-    league = np.asarray(DEFAULT_WEIGHTS) @ league_counts
+    league = np.asarray(weights) @ league_counts
     league /= league.sum()
     baseline = float(league @ values)
     estimates = {}
@@ -312,7 +334,7 @@ def fit(seasons):
     for pid in sorted(set().union(*annual)):
         history = np.array([counts.get(pid, zero) for counts in annual])
         if history.sum():
-            rate = fixed_preseason(history, league, PRIOR_PA) @ values - baseline
+            rate = fixed_preseason(history, league, PRIOR_PA, weights) @ values - baseline
             estimates[pid] = (float(rate), int(history.sum()))
     return estimates, table, state_samples, values, event_samples, league, baseline
 
@@ -383,21 +405,25 @@ def metrics(results):
     return summaries
 
 
-def run(manifest, archives, output, download=False):
-    games, sources = load_games(manifest, archives, CUTOFF.year, download)
+def run(manifest, archives, output, download=False, target=TARGET_SEASON):
+    train = train_seasons(target)
+    version = model_version(target)
+    cutoff = date(target, 1, 1)
+    games, sources = load_games(manifest, archives, target, download)
     by_year = {year: list(group) for year, group in groupby(games, key=lambda g: game_day(g).year)}
-    if set(by_year) != {*TRAIN_SEASONS, CUTOFF.year}:
-        raise ValueError("Expected 2023–2026 regular-season data")
-    seasons = {year: extract(by_year[year]) for year in TRAIN_SEASONS}
-    estimates, table, states, values, events, league, baseline = fit(seasons)
-    holdout = extract(by_year[CUTOFF.year])
+    if set(by_year) != {*train, target}:
+        raise ValueError(f"Expected {train[0]}–{target} regular-season data")
+    seasons = {year: extract(by_year[year]) for year in train}
+    estimates, table, states, values, events, league, baseline = fit(seasons, train)
+    weights = DEFAULT_WEIGHTS[: len(train)]
+    holdout = extract(by_year[target])
     results, audit = evaluate(holdout, estimates, table, values, baseline)
     paths = {
-        "projections": output / "projections" / f"{MODEL_VERSION}.parquet",
-        "metadata": output / "projections" / f"{MODEL_VERSION}.meta.json",
-        "report": output / "evaluations" / f"{MODEL_VERSION}.json",
-        "players": output / "evaluations" / f"{MODEL_VERSION}.csv",
-        "runner_transitions": output / "evaluations" / f"{MODEL_VERSION}.runner-transitions.csv",
+        "projections": output / "projections" / f"{version}.parquet",
+        "metadata": output / "projections" / f"{version}.meta.json",
+        "report": output / "evaluations" / f"{version}.json",
+        "players": output / "evaluations" / f"{version}.csv",
+        "runner_transitions": output / "evaluations" / f"{version}.runner-transitions.csv",
     }
     if any(path.exists() for path in paths.values()):
         raise FileExistsError("This model version already exists in the output directory")
@@ -405,24 +431,24 @@ def run(manifest, archives, output, download=False):
         ("git", "rev-parse", "HEAD"), cwd=Path(__file__).resolve().parents[3], text=True
     ).strip()
     metadata = dict(
-        model_version=MODEL_VERSION,
+        model_version=version,
         method="marcel",
-        train_seasons=list(TRAIN_SEASONS),
-        train_cutoff_date=CUTOFF.isoformat(),
-        target_season=CUTOFF.year,
+        train_seasons=list(train),
+        train_cutoff_date=cutoff.isoformat(),
+        target_season=target,
         n_draws=1,
         seed=None,
         git_commit=commit,
         data_manifest=dict(
             path=manifest.as_posix(),
             sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
-            assets=[source for source in sources if source["season"] in TRAIN_SEASONS],
+            assets=[source for source in sources if source["season"] in train],
         ),
         diagnostics={},
         created_at=datetime.now(UTC).isoformat(),
         model_settings=dict(
             league_prior_pa=PRIOR_PA,
-            season_weights_newest_first=list(DEFAULT_WEIGHTS),
+            season_weights_newest_first=list(weights),
             league_event_rates=dict(zip(EVENTS, league.tolist(), strict=True)),
             event_runs=dict(zip(EVENTS, values.tolist(), strict=True)),
             league_runs_per_pa=baseline,
@@ -435,23 +461,23 @@ def run(manifest, archives, output, download=False):
     )
     records = [
         dict(
-            model_version=MODEL_VERSION,
+            model_version=version,
             player_id=pid,
-            target_season=2026,
+            target_season=target,
             draw=0,
             value_per_pa=rate,
         )
         for pid, (rate, _) in estimates.items()
     ]
     report = dict(
-        model_version=MODEL_VERSION,
-        published_2026_rmse_reference=18.0,
+        model_version=version,
+        published_2026_rmse_reference=18.0 if target == 2026 else None,
         reference_note="Original cohort and calculation are not reproduced. Compare descriptively.",
         projections=len(records),
         holdout_only_players=sum(not row["training_pa"] for row in results),
-        training_audit={year: seasons[year][3] for year in TRAIN_SEASONS},
+        training_audit={year: seasons[year][3] for year in train},
         holdout_audit=audit,
-        holdout_sources=[source for source in sources if source["season"] == CUTOFF.year],
+        holdout_sources=[source for source in sources if source["season"] == target],
         re24_states=[
             dict(outs=outs, bases=bases, expected_runs=rate, samples=states[outs, bases])
             for (outs, bases), rate in table.items()
@@ -522,8 +548,10 @@ def main():
     parser.add_argument("--archives", type=Path, default=Path("data/raw/rebas/zips"))
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--target-season", type=int, default=TARGET_SEASON)
     args = parser.parse_args()
-    for label, path in run(args.manifest, args.archives, args.output, args.download).items():
+    paths = run(args.manifest, args.archives, args.output, args.download, args.target_season)
+    for label, path in paths.items():
         print(f"{label}: {path}")
 
 

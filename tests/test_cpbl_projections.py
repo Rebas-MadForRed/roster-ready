@@ -243,3 +243,13 @@ def test_strikeout_with_a_steal_and_another_advance_stays_unallocated():
     )
     assert (split.before, split.after) == (before, after)
     assert (split.status, split.player_id) == ("unallocated", None)
+
+
+def test_target_season_training_window():
+    from roster_ready.cpbl import projections
+
+    assert projections.train_seasons(2026) == (2023, 2024, 2025)
+    assert projections.train_seasons(2025) == (2023, 2024)  # Rebas 從 2023 開始，不補零
+    assert projections.model_version(2026) == projections.MODEL_VERSION
+    with pytest.raises(ValueError):
+        projections.train_seasons(2023)
