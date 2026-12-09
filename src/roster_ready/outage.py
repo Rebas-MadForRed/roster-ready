@@ -170,9 +170,9 @@ def report_text(
         lines.append("相對健康基準的每場進攻差距（只計進攻）：")
         lines.append(f"- 純打擊：{_batting(pure['batting_loss'])}")
         lines.append(
-            f"- 加權：{_batting(weighted['batting_loss'])}；守備偏好分 "
-            f"{weighted['preference_healthy']:+.3f} → {weighted['preference_outage']:+.3f}"
-            f"（{pref:+.3f}，教練偏好，不是預估少失分）"
+            f"- 加權：{_batting(weighted['batting_loss'])}；守備偏好分（相對聯盟平均）"
+            f"{weighted['preference_healthy']:+.3f} → {weighted['preference_outage']:+.3f} 點"
+            f"（較原本陣容 {pref:+.3f} 點，教練偏好，不是預估少失分）"
         )
     lines.append("")
     lines.append("缺陣後各守位還能排的人數：")

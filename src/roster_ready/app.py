@@ -625,7 +625,10 @@ def outage_body(report: scenario.Report) -> None:
     else:
         parts = [f"{pos} 純打擊排 {names[a]}，加權改排 {names[b]}" for pos, a, b in diff.changed]
         st.info("加權與純打擊的差異：" + "；".join(parts) + "。", icon=ICON_INFO)
-    st.caption("缺陣後每場得分（相對聯盟平均）；下方小字是相較健康基準的變化。")
+    st.caption(
+        "大字是缺陣後相對聯盟平均的數值：進攻是每場得分，守備偏好是點數。"
+        "下方小字是和原本陣容（健康基準）相差多少。"
+    )
     m1, m2, m3 = st.columns(3)
     m1.metric(
         "進攻・加權推薦",
@@ -643,10 +646,13 @@ def outage_body(report: scenario.Report) -> None:
     m3 = m3.container(key="metric_preference")
     m3.metric(
         "守備偏好分・加權",
-        f"{cost['preference_outage']:+.3f}",
-        delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f}",
+        f"{cost['preference_outage']:+.3f} 點",
+        delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f} 點",
         delta_color="off",
-        help=f"守備重視權重 × {report.inputs.defense_label}。{reason_card.PREFERENCE_NOTE}",
+        help=(
+            f"守備重視權重 × {report.inputs.defense_label}，加總九個守位；0 是聯盟平均。"
+            f"{reason_card.PREFERENCE_NOTE}"
+        ),
     )
 
     st.subheader("陣容比較")

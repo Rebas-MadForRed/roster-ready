@@ -162,11 +162,13 @@ def test_app_outage_states_the_cost_in_one_sentence(inputs, scale):
         inputs, scenario.Scenario(levels("example_balanced"), scale, absent=("FK005",))
     ).cost()
     sentence = [m.value for m in at.markdown if "照目前教練設定排" in m.value]
+    pref = cost["preference_outage"] - cost["preference_healthy"]
     assert sentence == [
-        f"假游擊缺陣後，照目前教練設定排：每場少打 **{cost['batting_loss']:.3f}** 分（只計進攻）；"
-        f"守備偏好分 {cost['preference_outage'] - cost['preference_healthy']:+.3f} 另列。".replace(
-            "-", "−"
-        )
+        (
+            "假游擊缺陣後，照目前教練設定排："
+            f"每場少打 **{cost['batting_loss']:.3f}** 分（只計進攻）；"
+            f"守備偏好分較原本陣容 {pref:+.3f} 點，另列。"
+        ).replace("-", "−")
     ]
     # 沒有選缺陣球員時不寫這句
     at.multiselect(key="absent").set_value([]).run()
