@@ -127,6 +127,11 @@ def test_v2_export_loads_for_demos_and_rejects_a_synthetic_real_backtest(
     sc = scenario.Scenario(dict.fromkeys(eligibility.POSITIONS, "balanced"), scale)
     report = scenario.run(inputs, sc)
     assert "缺球員評價" in reason_card._side(report, "FK005", "SS").quality_note
+    with monkeypatch.context() as context:
+        context.setattr(reason_card, "_starts", lambda *_: 5)
+        warnings = reason_card._warnings(report, "FK005", "SS")
+    assert any("缺球員評價" in note for note in warnings)
+    assert any("低樣本" in note for note in warnings)
     info = player.profile(report, "FK005", report.outage.weighted.best)
     assert "缺球員評價" in next(row.quality_note for row in info.eligible if row.position == "SS")
     payload = json.loads(outage_export.export_json(report))
@@ -137,7 +142,7 @@ def test_v2_export_loads_for_demos_and_rejects_a_synthetic_real_backtest(
         "ratings_cutoff": "2026-06-30",
         "synthetic": True,
         "license": None,
-        "note": "合成示範評價",
+        "note": "合成示範評價。 頂層授權只涵蓋 Rebas Open Data。",
     }
     assert payload["assumptions"]["defense_v2_method"]["quality_weight"] == 0.80
     with pytest.raises(ValueError, match="合成守備評價"):
@@ -163,6 +168,7 @@ def test_v2_export_loads_for_demos_and_rejects_a_synthetic_real_backtest(
     assert not data["synthetic"]
     assert data["defense_rating"]["rating_source"] == "Partner UZR"
     assert data["defense_rating"]["license"] is None
+    assert "頂層授權只涵蓋 Rebas Open Data" in data["defense_rating"]["note"]
     metadata["method"]["ratings_cutoff"] = "2026-07-02"
     meta_path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(ValueError, match="on or before"):

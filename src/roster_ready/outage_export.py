@@ -101,13 +101,15 @@ def export_json(report: Report, case_kind: str = "hypothetical") -> str:
     }
     if method := inputs.defense_v2_method:
         synthetic = method["synthetic"]
-        # The top-level license covers only the Rebas Open Data portion.
         payload["data"]["defense_rating"] = {
             "rating_source": method["ratings_source"],
             "ratings_cutoff": method["ratings_cutoff"],
             "synthetic": synthetic,
             "license": None,
-            "note": "合成示範評價" if synthetic else "評價來源及授權獨立於 Rebas Open Data",
+            "note": (
+                ("合成示範評價。" if synthetic else "評價資料的授權須依來源另行確認。")
+                + (" 頂層授權只涵蓋 Rebas Open Data。" if not inputs.is_fake else "")
+            ),
         }
         payload["assumptions"]["defense_v2_method"] = {
             key: method[key]

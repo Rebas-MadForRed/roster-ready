@@ -21,7 +21,7 @@ cutoff_date,player_id,position,uzr,defensive_outs
 - Use Rebas player IDs and one row per player and position per snapshot. Export a league-wide snapshot with comparable measurement windows for each position. If one player has multiple team rows at the same position, sum UZR and defensive outs for the nonoverlapping stints first.
 - Supply cumulative UZR in runs and a whole number of defensive outs. Baseball innings notation such as `100.1` means 301 outs.
 - `cutoff_date` is the exclusive cutoff for the rating and its comparison baseline. All evidence used in a snapshot must have been available before that date. The exporter takes the latest snapshot on or before the lineup cutoff as a single league cohort.
-- Use ratings your team is authorized to use. The public Rebas Open Data game archives contain inputs for experience and do not include the finished UZR table. [Rebas UZR leaderboard](https://www.rebas.tw/newstats/uzr) · [Rebas data access](https://www.rebas.tw/cooperations)
+- Rebas displays UZR, UZR/120, defensive innings, and position splits on its public leaderboard. Rebas says coverage starts in 2023. The ODC-By 1.0 Open Data release provides game records and its schema lists no UZR table. Use a separately authorized UZR snapshot for this project, with a cutoff that can be verified independently of the leaderboard's latest update. [Rebas UZR leaderboard](https://www.rebas.tw/newstats/uzr) · [Open Data schema](https://github.com/rebas-tw/rebas.tw-open-data/blob/main/schema/README.md) · [Open Data license](https://github.com/rebas-tw/rebas.tw-open-data/blob/main/README.md) · [Rebas data access](https://www.rebas.tw/cooperations)
 
 ## Export and use it
 

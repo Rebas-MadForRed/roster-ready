@@ -27,6 +27,7 @@ from roster_ready.eligibility import FIELD_POSITIONS, OVERRIDE_ADD, POSITIONS
 # 樣本警示：這個守位的累計先發少於此數時標「低樣本」。
 # ⚠ 暫定值，待人決定（和 D10 守備信任的收縮規則一起定）；只影響提示文字，不影響求解。
 LOW_SAMPLE_STARTS = 20
+PREFERENCE_NOTE = "偏好分表示教練願意用多少進攻去換守備，並非預估少失分。"
 
 
 # 不論情境都要附的限制說明（architecture.md「資料限制」）。
@@ -38,7 +39,7 @@ def standing_notes(inputs: scenario.Inputs) -> tuple[str, ...]:
     )
     return (
         "進攻用固定 Marcel 點估計，沒有可信區間；代價只計進攻。",
-        defense + "偏好分按教練設定換算為每場進攻分數，與實際守備失分分開呈現。",
+        defense + PREFERENCE_NOTE,
         "守位資格與經驗使用 2025–2026 截止日前的逐打席守備紀錄。",
     )
 
@@ -263,9 +264,9 @@ def _warnings(report: scenario.Report, player_id: str, position: str) -> tuple[s
     side = _side(report, player_id, position)
     if side.trust_missing:
         out.append(f"這個守位的{report.inputs.defense_label}缺資料，求解時以 0（同守位平均）代理")
-    elif side.quality_note:
+    if side.quality_note:
         out.append(side.quality_note)
-    elif starts is not None and starts < LOW_SAMPLE_STARTS:
+    if not side.trust_missing and starts is not None and starts < LOW_SAMPLE_STARTS:
         out.append(f"低樣本：這個守位累計先發 {starts} 場（少於 {LOW_SAMPLE_STARTS} 場）")
     return tuple(out)
 

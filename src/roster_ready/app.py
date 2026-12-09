@@ -616,7 +616,7 @@ def outage_body(report: scenario.Report) -> None:
         f"{cost['preference_outage']:+.3f}",
         delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f}",
         delta_color="off",
-        help=f"守備重視權重 × {report.inputs.defense_label}。偏好分和進攻得分分開呈現。",
+        help=f"守備重視權重 × {report.inputs.defense_label}。{reason_card.PREFERENCE_NOTE}",
     )
 
     st.subheader("陣容比較")
