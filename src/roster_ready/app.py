@@ -786,7 +786,9 @@ def field_section(
             info,
             sheet[1] not in report.scenario.unavailable,
             defense_v2=bool(report.inputs.defense_v2_note),
-            rebas=not report.inputs.is_fake and rebas_media.is_rebas_id(sheet[1]),
+            rebas=rebas_media.has_rebas_page(
+                info.player_id, is_fake=report.inputs.is_fake, is_candidate=info.is_candidate
+            ),
         )
 
 

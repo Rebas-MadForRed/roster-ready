@@ -14,20 +14,30 @@ import re
 import sys
 import time
 from collections.abc import Iterable
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 PHOTO_SUBDIR = "data/processed/player_photos"
 PHOTO_DIR = ROOT / PHOTO_SUBDIR
-# Rebas 的球員 ID 是 4–5 位英數（例：03MZ、1i8C4）；假資料與補強假設候選人不會用到這裡。
+# Rebas 的球員 ID 是 4–5 位英數（例：03MZ、1i8C4）。
+# 只看格式擋不住假資料與自訂候選人，見 has_rebas_page。
 _PLAYER_ID = re.compile(r"[A-Za-z0-9]{3,8}")
 USER_AGENT = "RosterReady-Rebas/1.0"
 
 
 def is_rebas_id(player_id: str) -> bool:
     return bool(_PLAYER_ID.fullmatch(player_id))
+
+
+def has_rebas_page(player_id: str, *, is_fake: bool, is_candidate: bool) -> bool:
+    """球員視窗要不要放 Rebas 照片與球員頁連結。
+
+    只給真實資料的名單球員。假資料 ID（FK007）也是英數；補強候選人來自人工
+    `candidates.csv`，ID 可自訂（NEW01），不保證對應到同一位 Rebas 球員，都不放。
+    """
+    return not is_fake and not is_candidate and is_rebas_id(player_id)
 
 
 def player_url(player_id: str) -> str:
@@ -68,7 +78,9 @@ def fetch_photos(
             with urlopen(request, timeout=20) as response:
                 kind = response.headers.get_content_type()
                 data = response.read()
-        except (HTTPError, URLError, TimeoutError):
+        except (OSError, HTTPException):
+            # OSError 含 HTTPError（404）、URLError、逾時；
+            # HTTPException 含讀到一半斷線的 IncompleteRead
             failed.append(pid)
             continue
         if kind != "image/jpeg" or not data:

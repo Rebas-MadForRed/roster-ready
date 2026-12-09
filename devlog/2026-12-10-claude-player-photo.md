@@ -1,7 +1,7 @@
 # 2026-12-10 球員照片、Rebas 連結、重視列去圓點
 
 - 作者：Claude Code
-- Branch／PR：`claude/player-photo`／#待開
+- Branch／PR：`claude/player-photo`／#57
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
@@ -14,11 +14,14 @@
   照片載入失敗時露出人形。
 - 側欄「各守位重視什麼」：選中段拿掉圓點，只保留偏好色字。圓點讓選中段變寬，各列軌道寬度與左緣不一致。
 - `docs/sources.md` 補照片來源與授權。
+- Codex review 後修正：
+  - 補強候選人不放照片與連結（`has_rebas_page`）。候選人來自人工 `candidates.csv`，ID 可自訂（如 `NEW01`），可能對到別的 Rebas 球員。
+  - 下載時讀到一半斷線（`IncompleteRead`）記為失敗、繼續下一位，不再中止整批。
 
 ## 驗證結果
 
-- `uv run ruff check .`、`uv run ruff format --check .` 通過；`uv run pytest -m "not slow"` 830 passed。
-- 新增 `tests/test_rebas_media.py`（不連網）；`test_app_opens_player_dialog_and_simulates_absence` 加檢查：假資料視窗沒有照片與 Rebas 連結。
+- `uv run ruff check .`、`uv run ruff format --check .` 通過；`uv run pytest -m "not slow"` 832 passed（review 修正後）。
+- 新增 `tests/test_rebas_media.py`（不連網，mock 404／非 JPEG／讀取中斷／逾時，及自訂候選人 ID）；`test_app_opens_player_dialog_and_simulates_absence` 加檢查：假資料視窗沒有照片與 Rebas 連結。
 - 瀏覽器實測（hThSB 2026-07-27 真實資料）：8 列重視軌道左緣與寬度相同（185px）；林佳緯視窗顯示照片（本機快取）、
   連結 `https://www.rebas.tw/player/7TPaU` 開新分頁；把照片換成 404 網址時顯示人形。
 - 下載：`players.parquet` 258 人抓到 220 張，38 人 Rebas 回 404（本來就沒照片）。
