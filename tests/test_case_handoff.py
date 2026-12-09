@@ -1,0 +1,154 @@
+import datetime as dt
+import json
+
+import pandas as pd
+import pytest
+
+from roster_ready.cpbl import case_handoff
+from roster_ready.real_cases import Game
+
+HOME = ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9"]
+AWAY = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"]
+
+
+def box(prefix, names, pa=4):
+    return [
+        {"order": i + 1, "playerId": f"{prefix}{i + 1}", "playerName": n, "PA": pa}
+        for i, n in enumerate(names)
+    ]
+
+
+def pas(fielders, n=2, batter="x", hand="R"):
+    return [{"fielderNames": list(fielders), "batterName": batter, "batterHand": hand}] * n
+
+
+def game(day, gid="G1", home_fielders=None, away_fielders=None, extra_home=()):
+    # 守備陣容：投手 + 8 個守位；home 的 DH 是 H9（不在守備陣容裡）。
+    home_fielders = home_fielders or ["P", *HOME[:8]]
+    away_fielders = away_fielders or ["Q", *AWAY[:8]]
+    home_box = box("h", HOME) + [dict(r) for r in extra_home]
+    return Game(
+        gid,
+        dt.datetime.fromisoformat(f"{day} 18:35"),
+        1,
+        {
+            "homeTeam": "主隊",
+            "awayTeam": "客隊",
+            "homeTeamId": "HOME",
+            "awayTeamId": "AWAY",
+            "homeBatterBox": home_box,
+            "awayBatterBox": box("a", AWAY),
+            # home 守備時是 away 進攻
+            "awayPAList": pas(home_fielders, batter="A1", hand="L"),
+            "homePAList": pas(away_fielders, batter="H1"),
+            "homePitcherBox": [{"playerId": "hp"}],
+            "awayPitcherBox": [{"playerId": "ap"}],
+        },
+    )
+
+
+def test_fielding_counts_before_cutoff_only():
+    games = [game("2026-04-01", "G1"), game("2026-04-02", "G2"), game("2026-04-03", "G3")]
+    table, report = case_handoff.fielding_table(games, dt.date(2026, 4, 3))
+    assert report.games == 2
+    row = table[(table.player_id == "h1") & (table.position == "C")].iloc[0]
+    assert (row.games, row.pa_fielded, row.starts, row.season) == (2, 4, 2, 2026)
+    assert row.team_id == "HOME" and row.cutoff_date == "2026-04-03"
+    assert "h9" not in set(table.player_id)  # DH 不列入 fielding
+    assert set(table.position) == {"C", "1B", "2B", "3B", "SS", "LF", "CF", "RF"}
+
+
+def test_fielding_skips_empty_and_reports_unknown_names():
+    fielders = ["P", "", "H2", "H3", "H4", "H5", "H6", "H7", "沒這人"]
+    table, report = case_handoff.fielding_table(
+        [game("2025-05-01", home_fielders=fielders)], dt.date(2025, 6, 1)
+    )
+    assert report.empty_slots == 2  # 兩個打席的捕手空值
+    assert report.unresolved[("G1", "HOME", "沒這人", "不在打擊成績表")] == 2
+    home = table[table.team_id == "HOME"]
+    assert set(home.position) == {"1B", "2B", "3B", "SS", "LF", "CF"}
+
+
+def test_fielding_skips_games_without_fielders():
+    g = game("2024-05-01")
+    for pa in g.data["awayPAList"]:
+        pa["fielderNames"] = None
+    table, report = case_handoff.fielding_table([g], dt.date(2024, 6, 1))
+    assert table.empty and report.no_fielders == ["G1"]
+
+
+def test_roster_drops_unprojected_and_pitchers():
+    pitcher = {"order": 9, "playerId": "hp", "playerName": "投手", "PA": 1}
+    games = [
+        game("2026-04-01", extra_home=[pitcher]),
+        game("2025-09-01", "OLD"),  # 上一季不算
+    ]
+    games[1].data["homeBatterBox"].append({"playerId": "old", "playerName": "舊人", "PA": 3})
+    fielding, _ = case_handoff.fielding_table(games, dt.date(2026, 4, 2))
+    projected = {f"h{i}" for i in range(1, 9)}  # h9 沒有預測
+    draft = case_handoff.roster_table(games, "HOME", dt.date(2026, 4, 2), projected, fielding)
+    assert list(draft.table.player_id) == sorted(projected)
+    assert set(draft.table.status) == {"available"}
+    assert set(draft.table.as_of_date) == {"2026-04-02"}
+    assert draft.no_projection == (("h9", "H9", 4),)
+    assert draft.pitchers == (("hp", "投手"),)
+
+
+def test_players_table_names_and_hands():
+    players = case_handoff.players_table([game("2026-04-01")])
+    a1 = players.set_index("player_id").loc["a1"]
+    assert a1.player_name == "A1" and a1.bats == "L"
+    assert (a1.first_season, a1.last_season) == (2026, 2026)
+    assert pd.isna(players.set_index("player_id").loc["a2", "bats"])
+
+
+def test_lineup_slot_pa():
+    assert case_handoff.lineup_slot_pa([game("2025-04-01")], {2025}) == pytest.approx(4.0)
+    with pytest.raises(ValueError):
+        case_handoff.lineup_slot_pa([game("2025-04-01")], {2024})
+
+
+def write_projection(root):
+    folder = root / "artifacts/projections"
+    folder.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "model_version": "m",
+            "player_id": ["h1", "h2"],
+            "target_season": 2026,
+            "draw": 0,
+            "value_per_pa": [0.01, -0.02],
+        }
+    ).to_parquet(folder / "m.parquet", index=False)
+    meta = {
+        "model_version": "m",
+        "method": "marcel",
+        "train_seasons": [2023, 2024, 2025],
+        "train_cutoff_date": "2026-01-01",
+        "target_season": 2026,
+        "n_draws": 1,
+    }
+    (folder / "m.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return folder
+
+
+def test_stamp_projection_keeps_values(tmp_path):
+    folder = write_projection(tmp_path)
+    version = case_handoff.stamp_projection(tmp_path, "m", dt.date(2026, 7, 27))
+    assert version == "m-cut2026-07-27"
+    table = pd.read_parquet(folder / f"{version}.parquet")
+    assert list(table.value_per_pa) == [0.01, -0.02]
+    assert set(table.model_version) == {version}
+    meta = json.loads((folder / f"{version}.meta.json").read_text(encoding="utf-8"))
+    assert meta["train_cutoff_date"] == "2026-07-27"
+    assert meta["train_seasons"] == [2023, 2024, 2025]
+    assert meta["source_model_version"] == "m"
+    assert meta["source_train_cutoff_date"] == "2026-01-01"
+    assert meta["in_season_data_used"] is False
+
+
+@pytest.mark.parametrize("day", [dt.date(2025, 12, 31), dt.date(2027, 4, 1)])
+def test_stamp_projection_rejects_other_seasons(tmp_path, day):
+    write_projection(tmp_path)
+    with pytest.raises(ValueError):
+        case_handoff.stamp_projection(tmp_path, "m", day)
