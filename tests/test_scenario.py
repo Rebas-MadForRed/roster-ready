@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from roster_ready import coach, outage_export, scenario
+from roster_ready import coach, outage_export, reason_card, scenario
 from roster_ready.eligibility import FIELD_POSITIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,6 +148,10 @@ def test_app_default_view_runs():
     assert not at.exception
     assert any("假資料" in w.value for w in at.warning)
     assert [m.label for m in at.metric] == ["進攻・加權推薦", "進攻・純打擊", "守備偏好分・加權"]
+    pref = at.metric[2]
+    assert pref.value.endswith(" 點") and pref.delta.endswith(" 點")
+    assert reason_card.PREFERENCE_NOTE in pref.proto.help
+    assert "聯盟平均" not in pref.proto.help  # 守備分數沒有重新置中
     assert at.selectbox(key="example").value == "example_balanced"
     assert at.sidebar.segmented_control  # 每個守位都能選等級
     assert [at.segmented_control(key=f"level_{p}").value for p in FIELD_POSITIONS] == [

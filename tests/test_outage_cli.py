@@ -1,6 +1,7 @@
 """交接檔讀取（handoff）與命令列缺陣壓力測試（outage，#11）。"""
 
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -359,6 +360,10 @@ def test_cli_fake_single_absence(capsys):
     assert "缺陣：假游擊（FK005），健康時守 SS" in out
     assert "假工具人 進入先發，守 SS" in out
     assert "純打擊：少打 0.126 分" in out
+    assert re.search(
+        r"守備偏好分 [+-]\d\.\d{3} → [+-]\d\.\d{3} 點（較原本陣容 [+-]\d\.\d{3} 點，", out
+    )
+    assert "聯盟平均）" not in out  # 守備分數沒有重新置中，不宣稱相對聯盟平均
     assert "不是預估少失分" in out and "沒有可信區間" in out
     assert "單點依賴：無" in out
 

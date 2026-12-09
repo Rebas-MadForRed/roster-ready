@@ -626,7 +626,7 @@ def outage_body(report: scenario.Report) -> None:
         parts = [f"{pos} 純打擊排 {names[a]}，加權改排 {names[b]}" for pos, a, b in diff.changed]
         st.info("加權與純打擊的差異：" + "；".join(parts) + "。", icon=ICON_INFO)
     st.caption(
-        "大字是缺陣後相對聯盟平均的數值：進攻是每場得分，守備偏好是點數。"
+        "大字是缺陣後的數值：進攻是相對聯盟平均的每場得分，守備偏好是目前教練設定下的點數。"
         "下方小字是和原本陣容（健康基準）相差多少。"
     )
     m1, m2, m3 = st.columns(3)
@@ -650,7 +650,7 @@ def outage_body(report: scenario.Report) -> None:
         delta=f"{cost['preference_outage'] - cost['preference_healthy']:+.3f} 點",
         delta_color="off",
         help=(
-            f"守備重視權重 × {report.inputs.defense_label}，加總九個守位；0 是聯盟平均。"
+            f"守備重視權重 × {report.inputs.defense_label}，加總九個守位。"
             f"{reason_card.PREFERENCE_NOTE}"
         ),
     )
