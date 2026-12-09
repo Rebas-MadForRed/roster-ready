@@ -7,6 +7,29 @@ from roster_ready.eligibility import validate_overrides
 from roster_ready.scenario import Report
 from roster_ready.solver import SolveResult
 
+# Rebas Open Data 公開使用須標示來源並註明授權（docs/sources.md）。
+REBAS_SOURCE = {
+    "source": {
+        "name": "Rebas Open Data",
+        "url": "https://github.com/rebas-tw/rebas.tw-open-data",
+    },
+    "license": {
+        "name": "ODC-By 1.0",
+        "url": "https://opendatacommons.org/licenses/by/1-0/",
+    },
+    "attribution": "資料來源：Rebas Open Data，採 ODC-By 1.0 授權。",
+    "note": None,
+}
+SYNTHETIC_SOURCE = {
+    "source": None,
+    "license": None,
+    "attribution": None,
+    "note": "合成示範資料，不是 Rebas Open Data，不附資料授權聲明。",
+}
+
+# 缺陣情境是假設還是實際發生過（#11：假設的雙人案例要在 demo 與匯出資料標明）。
+CASE_KINDS = {"hypothetical": "假設情境", "real": "真實缺陣案例"}
+
 
 def _result(result: SolveResult) -> dict:
     if result.infeasibility is not None:
@@ -23,14 +46,19 @@ def _result(result: SolveResult) -> dict:
     }
 
 
-def export_json(report: Report) -> str:
+def export_json(report: Report, case_kind: str = "hypothetical") -> str:
     inputs, scenario = report.inputs, report.scenario
+    if case_kind not in CASE_KINDS:
+        raise ValueError(f"case_kind 必須是 {'、'.join(CASE_KINDS)} 之一，收到 {case_kind!r}")
+    if inputs.is_fake and case_kind == "real":
+        raise ValueError("假資料的缺陣只能是假設情境")
     overrides = inputs.overrides
     payload = {
         "schema_version": 1,
         "data": {
             "label": inputs.label,
             "synthetic": inputs.is_fake,
+            **(SYNTHETIC_SOURCE if inputs.is_fake else REBAS_SOURCE),
             "cutoff_date": report.eligibility.cutoff_date,
             "roster": report.names,
         },
@@ -52,6 +80,7 @@ def export_json(report: Report) -> str:
             "unavailable": scenario.unavailable,
             "fixed": dict(scenario.fixed),
             "absent": scenario.absent,
+            "case_kind": case_kind,
             "batting_unit": "runs per game relative to league average",
             "defense_preference_unit": "coach preference points",
         },

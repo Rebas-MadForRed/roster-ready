@@ -2,17 +2,18 @@
 
 此目錄留給直接讀取 Rebas Open Data 的流程。資料來源、版本與 checksum 由[資料清單](../manifests/rebas-open-data.json)管理。現有下載步驟仍使用 [`data/raw/rebas/`](../../README.md)。
 
-交接位置依 [#17 資料契約](../../docs/data-contract.md)：`data/processed/`、`artifacts/projections/` 與 `artifacts/defense/`。模型由 A 線維護，資格與求解由 B 線維護。原始資料和生成資料留在本機。
+待完成項目包括逐場打席匯入、Rebas 球員 ID 對照、截止日前的守位經驗，以及用訓練期資料計算的 RE24。交接位置依 [#17 資料契約](../../docs/data-contract.md)：`data/processed/`、`artifacts/projections/` 與 `artifacts/defense/`；不要另建 `data/cpbl/processed/` 的平行契約。模型由 A 線維護，資格與求解由 B 線維護；此目錄不另建模型或求解器。原始資料和生成資料留在本機。
 
-## 匯入 Rebas 逐場打席（#4）
+## 第一層守位信任度（#21）
 
 ```powershell
-uv run python -m roster_ready.cpbl.pa_import --download
-uv run python -m roster_ready.cpbl.pa_import --extracted data/raw/rebas/extracted
+uv run python -m roster_ready.cpbl.defense_trust --root "<handoff-folder>" --cutoff "<YYYY-MM-DD>" --model-version "<fixed-Marcel-version>" --purpose demo
 ```
 
-使用其中一條指令。第一條從 manifest 下載缺少的 ZIP、核對 SHA-256，再讀取逐場檔。ZIP 已下載可省略 `--download`，或用 `--archives` 指向現有資料夾。第二條直接讀取每個 ZIP 對應的解壓縮子資料夾，檢查檔數、球季和場次唯一性。ZIP 模式以 CP950 讀取 2023 年的 Big5 檔名。兩種模式都略過季彙總檔。
+讀取 `data/processed/fielding/<cutoff>.parquet`、固定 Marcel 預測及 metadata，輸出 `artifacts/defense/<defense-version>.parquet` 與 `.meta.json`。版本名為 `trust-<target-season>-<purpose>-<cutoff>-<hash>`。雜湊包含來源檔、設定及匯出程式的 SHA-256。metadata 另記錄可取得的 Git commit 與工作目錄狀態。回測用 `--purpose backtest` 產生不同版本。
 
-`data/processed/plate_appearances.parquet` 每列保留一筆 Rebas PA 來源紀錄。用 `game_id`、`half`、`pa_index` 唯一識別，並用當場打擊與對方投手 box score 的姓名取得 Rebas ID。欄位包含原始結果 `raw_result`、打席內事件 `events_json`（JSON 陣列字串）、守備陣容，以及末次打席事件前後的出局、壘包、得分。空白與 `IGNORE` 都保留，`has_batting_result` 為 false。正式打席分類與分母由 #5 定義。
+示範預設使用 fielding 所含球季、守備打席、無收縮及 ±2 截斷。可用 `--seasons 2025 2026` 限定球季、`--metric starts` 改計先發場次、`--clip` 調整截斷範圍。跨球隊與所選球季加總後，只有所選指標為正的球員守位配對進入母群。即使使用先發場次，`sample_pa` 仍記錄實際守備打席，metadata 分別標示兩個欄位。
 
-同目錄的 `plate_appearances.audit.json` 比對企畫書表 1，另列未對應姓名，以及以每場、上下半局與打者核對的 box PA 差異。資料來源：[Rebas Open Data（ODC-By 1.0）](https://github.com/rebas-tw/rebas.tw-open-data) · [PA schema](https://github.com/rebas-tw/rebas.tw-open-data/blob/main/schema/PA.md)
+取 `log1p` 後按守位計算母體 z 分數。可用 `--shrinkage-k` 啟用探索性設定，將 `log1p` 值向同守位平均收縮，球員原值權重為 `經驗量 / (經驗量 + k)`。收縮後再標準化和截斷。守位變異為零時給 0。正式採用的單位、指標、球季窗口、收縮與截斷仍由 D9／D10 確認。
+
+傳入整個聯盟到截止日（不含當日）的 fielding 表。程式驗證資料的 cutoff 及球季，逐場日期由上游匯入器保證。Rebas 2023、2024 沒有可用的逐打席守備陣容。資料來源：[Rebas Open Data（ODC-By 1.0）](https://github.com/rebas-tw/rebas.tw-open-data)。
