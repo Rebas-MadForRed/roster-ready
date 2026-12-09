@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from roster_ready import coach, scenario
 from roster_ready import solver as sv
+from roster_ready.cpbl.defense_v2 import QUALITY_NOTES
 from roster_ready.eligibility import DH_DEFAULT, OVERRIDE_ADD, RECORD
 
 # 守位資格的來源，顯示在可守守位表的「來源」欄
@@ -23,6 +24,7 @@ class EligibleRow:
     position: str
     starts: int | None  # 累計先發場次；沒有紀錄（假設守位）為 None
     source: str
+    quality_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class Profile:
     level: str | None  # 目前守位的教練設定（重打擊／平衡／重守備）；DH、板凳為 None
     eligible: tuple[EligibleRow, ...]
     note: str = ""
+    quality_note: str = ""
 
     @property
     def is_candidate(self) -> bool:
@@ -82,6 +85,12 @@ def profile(
             value = float(inputs.defense.at[player_id, position])
             trust = None if math.isnan(value) else value
 
+    def quality_note(pos: str | None) -> str:
+        pair = (player_id, pos)
+        if inputs.defense_v2_method and pair in inputs.defense_missing:
+            return "缺守備指數，採 0"
+        return QUALITY_NOTES.get(inputs.defense_quality_status.get(pair, ""), "")
+
     if candidate is not None and role == "補強候選人":
         src = "假設" if candidate.positions_assumed else "紀錄"
         rows = tuple(
@@ -89,6 +98,7 @@ def profile(
                 pos,
                 None if candidate.positions_assumed else _starts(report, player_id, pos),
                 src,
+                quality_note(pos),
             )
             for pos in candidate.eligible_positions
         )
@@ -99,7 +109,12 @@ def profile(
         t = report.eligibility.table
         mine = t[(t["player_id"] == player_id) & t["eligible"] & (t["position"] != "DH")]
         rows = tuple(
-            EligibleRow(r.position, _starts(report, player_id, r.position), _source(r.basis))
+            EligibleRow(
+                r.position,
+                _starts(report, player_id, r.position),
+                _source(r.basis),
+                quality_note(r.position),
+            )
             for r in mine.itertuples()
         )
         offense_source = "模型"
@@ -118,6 +133,7 @@ def profile(
         level=level,
         eligible=rows,
         note=note,
+        quality_note=quality_note(position),
     )
 
 

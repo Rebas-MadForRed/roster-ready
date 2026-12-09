@@ -19,6 +19,7 @@ import pandas as pd
 
 from roster_ready import coach, eligibility
 from roster_ready import solver as sv
+from roster_ready.cpbl import defense_v2
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +46,20 @@ class Inputs:
     # `defense` 裡以 0 代理的（球員, 守位）配對（資料交接約定：無紀錄用 0 代理並標示缺資料）。
     # 只給介面標示用，不影響求解。
     defense_missing: frozenset[tuple[str, str]] = frozenset()
+    defense_v2_method: dict | None = None
+    defense_quality_status: Mapping[tuple[str, str], str] = field(default_factory=dict)
+
+    @property
+    def defense_v2_note(self) -> str:
+        return defense_v2.describe(self.defense_v2_method) if self.defense_v2_method else ""
+
+    @property
+    def defense_v2_synthetic(self) -> bool:
+        return bool(self.defense_v2_method and self.defense_v2_method["synthetic"])
+
+    @property
+    def defense_label(self) -> str:
+        return "守備指數" if self.defense_v2_method else "守備信任"
 
     @property
     def roster(self) -> list[str]:

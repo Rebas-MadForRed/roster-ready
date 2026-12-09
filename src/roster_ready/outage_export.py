@@ -57,7 +57,7 @@ def export_json(report: Report, case_kind: str = "hypothetical") -> str:
         "schema_version": 1,
         "data": {
             "label": inputs.label,
-            "synthetic": inputs.is_fake,
+            "synthetic": inputs.is_fake or inputs.defense_v2_synthetic,
             **(SYNTHETIC_SOURCE if inputs.is_fake else REBAS_SOURCE),
             "cutoff_date": report.eligibility.cutoff_date,
             "roster": report.names,
@@ -99,4 +99,26 @@ def export_json(report: Report, case_kind: str = "hypothetical") -> str:
         },
         "depth": report.depth().to_dict("records"),
     }
+    if method := inputs.defense_v2_method:
+        synthetic = method["synthetic"]
+        payload["data"]["defense_rating"] = {
+            "rating_source": method["ratings_source"],
+            "ratings_cutoff": method["ratings_cutoff"],
+            "synthetic": synthetic,
+            "license": None,
+            "note": (
+                ("合成示範評價。" if synthetic else "評價資料的授權須依來源另行確認。")
+                + (" 頂層授權只涵蓋 Rebas Open Data。" if not inputs.is_fake else "")
+            ),
+        }
+        payload["assumptions"]["defense_v2_method"] = {
+            key: method[key]
+            for key in (
+                "algorithm",
+                "experience_weight",
+                "quality_weight",
+                "shrink_innings",
+                "clip",
+            )
+        }
     return json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2) + "\n"

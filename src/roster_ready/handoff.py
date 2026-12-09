@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from roster_ready import eligibility, fake_data, scenario
+from roster_ready.cpbl import defense_v2
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
 ROSTER_COLUMNS: tuple[str, ...] = (
@@ -158,7 +159,10 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         roster = _roster(source, known, problems)
         fielding = _fielding(source, known, problems)
         value_per_pa = _projections(source, known, list(roster["player_id"]), problems)
-        defense, defense_missing = _defense(source, known, list(roster["player_id"]), problems)
+        defense_meta = _meta(source.defense_meta)
+        defense, defense_missing, method, quality_status = _defense(
+            source, known, list(roster["player_id"]), problems, defense_meta
+        )
     except (TypeError, AttributeError, KeyError) as e:
         # 上面各項檢查沒預料到的型別（例如欄位裡放了 list）：仍回報成交接錯誤，不丟 traceback。
         found = "\n- ".join(["", *problems]) if problems else ""
@@ -186,6 +190,8 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         rule=rule,
         overrides=overrides,
         defense_missing=frozenset(defense_missing),
+        defense_v2_method=method,
+        defense_quality_status=quality_status,
         label=(
             f"{source.team_id} 名單 {source.as_of_date}"
             f"（資料截止 {source.cutoff_date}，不含當日；進攻 {source.model_version}、"
@@ -495,9 +501,8 @@ def _finite(v) -> bool:
 
 
 def _defense(
-    source: Source, known: set[str], roster: list[str], problems: list[str]
-) -> tuple[pd.DataFrame, set[tuple[str, str]]]:
-    meta = _meta(source.defense_meta)
+    source: Source, known: set[str], roster: list[str], problems: list[str], meta: dict
+) -> tuple[pd.DataFrame, set[tuple[str, str]], dict | None, dict[tuple[str, str], str]]:
     where = source.defense_meta.name
     expect = {
         "defense_version": source.defense_version,
@@ -511,6 +516,14 @@ def _defense(
     _check_fielding_source(source, meta.get("fielding_source"), where, problems)
 
     scores = _read_parquet(source.defense)
+    try:
+        method = defense_v2.rating_method(meta, scores.columns, source.defense_version)
+    except ValueError as error:
+        raise HandoffError(f"{where}：{error}") from error
+    if method is not None:
+        allowed = [defense_v2.MEASURED, *defense_v2.QUALITY_NOTES]
+        if not scores["quality_status"].isin(allowed).all():
+            problems.append(f"{source.defense.name} 的 quality_status 有不合法的值")
     _require(scores, DEFENSE_COLUMNS, source.defense.name)
     where = source.defense.name
     _strings(scores, ("player_id",), where, problems)
@@ -546,7 +559,14 @@ def _defense(
             table.at[pid, pos] = float(value)
             present.add((pid, pos))
     missing = {(p, pos) for p in roster for pos in FIELD_POSITIONS} - present
-    return table, missing
+    quality_status = {}
+    if method is not None:
+        quality_status = {
+            (row.player_id, row.position): row.quality_status
+            for row in ok.itertuples()
+            if row.player_id in table.index
+        }
+    return table, missing, method, quality_status
 
 
 # --- 假資料 ---
