@@ -32,7 +32,7 @@ from roster_ready.marcel import DEFAULT_WEIGHTS, fixed_preseason
 TRAIN_SEASONS = (2023, 2024, 2025)
 CUTOFF = date(2026, 1, 1)
 PRIOR_PA = 200
-MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-runner-credit-v4"
+MODEL_VERSION = "cpbl-2026-marcel-200pa-re24-runner-credit-v5"
 EVENTS = ("other", "BB_HBP", "1B", "2B", "3B", "HR")
 RUNNER_ACTIONS = {"SB", "CS", "PO"}
 SHARED_ACTIONS = RUNNER_ACTIONS | {"CS_E"}
@@ -123,11 +123,11 @@ def shared_terminal(key, result, batter_id, before, after, runs, runners, lookup
         return transition
     outs_added = after[0] - before[0]
     kind = runner["type"]
-    if kind in {"CS", "PO"} and outs_added == 2 and runs == 0:
+    if (kind in {"CS", "PO"} and outs_added == 2 and runs == 0) or (
+        kind == "SB" and outs_added == 1
+    ):
         intermediate = (before[0] + 1, before[1])
         return replace(transition, before=intermediate, player_id=player_id, status=kind)
-    if kind == "SB" and outs_added == 1:
-        return replace(transition, player_id=player_id, status="SB")
     return transition
 
 
@@ -277,7 +277,8 @@ def expectancy(plays):
 
 def re24(play, table):
     after = 0.0 if play.after[0] == 3 else table[play.after]
-    return after - table[play.before] + play.runs
+    before = 0.0 if play.before[0] == 3 else table[play.before]
+    return after - before + play.runs
 
 
 def batting_re24(play, table):
@@ -427,8 +428,8 @@ def run(manifest, archives, output, download=False):
             league_runs_per_pa=baseline,
             re24_formula="RE_after - RE_before + runs_on_play",
             re24_expectancy_observations="completed PA and state-changing runner-only rows",
-            shared_terminal_policy="walk/steal to batter; strikeout/steal to runner; "
-            "strikeout/caught stealing or pickoff split at batter out; "
+            shared_terminal_policy="walk/steal to batter; "
+            "strikeout with steal, caught stealing or pickoff split at batter out; "
             "other combinations unallocated",
         ),
     )

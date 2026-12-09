@@ -34,7 +34,7 @@ Run `uv run pytest tests/test_cpbl_projections.py` to check hand-calculated even
 
 ## V4 runner attribution
 
-The current version is `cpbl-2026-marcel-200pa-re24-runner-credit-v4`. It uses the same fixed Marcel projection with 200 PA of shrinkage. Its training expectancy excludes unchanged placeholder rows. A separately identifiable steal, caught stealing, or pickoff is credited to the runner when the feed supports the transition. Shared final-pitch rules are:
+Version `cpbl-2026-marcel-200pa-re24-runner-credit-v4` introduced runner attribution. It uses the same fixed Marcel projection with 200 PA of shrinkage. Its training expectancy excludes unchanged placeholder rows. A separately identifiable steal, caught stealing, or pickoff is credited to the runner when the feed supports the transition. Shared final-pitch rules are:
 
 | Shared final pitch | RE24 attribution |
 | --- | --- |
@@ -53,3 +53,19 @@ The 2026 runner audit CSV records team, batter, and runner values. Of 173 shared
 | Fewer than 200 training PA | 65 | 75.407 | 75.503 |
 
 Errors are in runs per 600 PA. With both forecasts scored against the same v4 actuals, the 200+ PA RMSE is 19.505 for v3 and 19.501 for v4.
+
+
+## V5 strikeout and successful steal
+
+The current version is `cpbl-2026-marcel-200pa-re24-runner-credit-v5`. A strikeout and single successful steal now split at the same intermediate state used for caught stealing and pickoffs. First add the batter's out with the original runners still in place, then attribute the change from that state to the observed final state to the runner. When the strikeout makes the third out, the intermediate state has zero expectancy.
+
+This change affects 92 shared plays in 2023–2025 and 39 in the 2026 holdout. The 60 allocated holdout plays still reconcile to team RE24. The six unallocated training plays and one unallocated holdout play retain their official PA. Fixed Marcel retains its 200 PA shrinkage.
+
+| Matched cohort | Players | Observed-play RMSE v4 | Observed-play RMSE v5 |
+| --- | ---: | ---: | ---: |
+| All | 161 | 62.995 | 62.979 |
+| At least 100 actual PA | 80 | 24.372 | 24.461 |
+| At least 200 actual PA | 59 | 19.501 | 19.524 |
+| Fewer than 200 training PA | 65 | 75.503 | 75.488 |
+
+Errors are in runs per 600 PA. Scoring both forecasts against the same v5 actuals gives 19.521 for v4 and 19.524 for v5 in the 200+ PA cohort.

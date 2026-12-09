@@ -198,19 +198,19 @@ def test_steal_credit_uses_previous_pa_endpoint_and_skips_empty_extra_inning_row
 
 
 @pytest.mark.parametrize(
-    ("result", "kind", "after", "expected_batter", "expected_runner"),
+    ("result", "kind", "before", "after", "expected_batter", "expected_runner"),
     [
-        ("uBB", "SB", (0, 3), 0.45, 0),
-        ("SO", "CS", (2, 0), -0.35, -0.3),
-        ("SO", "PO", (2, 0), -0.35, -0.3),
-        ("SO", "SB", (1, 2), 0, -0.2),
+        ("uBB", "SB", (0, 1), (0, 3), 0.45, 0),
+        ("SO", "CS", (0, 1), (2, 0), -0.35, -0.3),
+        ("SO", "PO", (0, 1), (2, 0), -0.35, -0.3),
+        ("SO", "SB", (0, 1), (1, 2), -0.35, 0.15),
+        ("SO", "SB", (2, 1), (3, 0), -0.20, 0),
     ],
 )
 def test_shared_pitch_allocation_conserves_team_re24(
-    result, kind, after, expected_batter, expected_runner
+    result, kind, before, after, expected_batter, expected_runner
 ):
-    before = (0, 1)
-    table = {before: 0.9, (0, 3): 1.35, (1, 1): 0.55, (2, 0): 0.25, (1, 2): 0.7}
+    table = {(0, 1): 0.9, (0, 3): 1.35, (1, 1): 0.55, (2, 0): 0.25, (1, 2): 0.7, (2, 1): 0.2}
     split = shared_terminal(
         ("2026-G1", 1, "away", 2),
         result,
