@@ -1,6 +1,14 @@
 """陣容有備 Streamlit 介面。
 
-啟動：`uv run streamlit run src/roster_ready/app.py`
+啟動：
+
+- 假資料：`uv run streamlit run src/roster_ready/app.py`
+- 真實交接檔（參數和 `python -m roster_ready.outage` 相同，見 `handoff.py`）：
+
+      uv run streamlit run src/roster_ready/app.py -- --team <team_id> --as-of <YYYY-MM-DD> \
+          --cutoff <YYYY-MM-DD> --model-version <v> --defense-version <v> --a <a>
+
+  名單檔的「不可用」與「固定先發」是名單設定的初始值，畫面上仍可改。
 
 四個畫面：名單設定、缺陣測試（含純打擊／加權並列、球場圖與翻轉區間）、補強比較、結果說明（理由卡，#23）。
 點球場圖上的球員會開球員資訊視窗。計算都在 `scenario.py`、`reinforcement.py`、`reason_card.py`、
@@ -10,8 +18,11 @@
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import html
+import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -21,7 +32,9 @@ from roster_ready import (
     changes,
     charts,
     coach,
+    eligibility,
     fake_data,
+    handoff,
     player,
     reason_card,
     reinforcement,
@@ -71,8 +84,13 @@ ICON_INFO = ":material/info:"
 ICON_WARNING = ":material/warning:"
 ICON_ERROR = ":material/cancel:"
 ICON_SUCCESS = ":material/check_circle:"
-# 表格底色：和基準不同（淡藍、中性）、補強比較排第一（淺灰），見設計系統 tokens
-CHANGED_BG = "background-color: #dbe7f7"
+# 表格底色和球場圖膠囊一致：移防淡藍、新進先發淡紫；補強比較排第一淺灰。見 theme.css 語意色
+STATE_BG = {
+    "moved": f"background-color: {charts.MOVED}",
+    "new": f"background-color: {charts.NEW}",
+}
+CHANGE_LEGEND = "淡藍底：移防；淡紫底：新進先發"
+LEVEL_COLUMN = "教練重視"
 BEST_BG = "background-color: #f2f2f7"
 BASIS_MARKS = {
     RECORD: "✓",
@@ -84,9 +102,111 @@ BASIS_MARKS = {
 }
 
 
-@st.cache_data
-def load_inputs() -> scenario.Inputs:
-    return scenario.fake_inputs()
+def data_argv(argv: Sequence[str] | None = None) -> tuple[str, ...]:
+    """`streamlit run app.py -- 參數` 的參數。
+
+    不是從 streamlit 啟動（例如 pytest 的 AppTest，`sys.argv` 是 pytest 的）時沒有參數。
+    """
+    argv = sys.argv if argv is None else argv
+    if not argv or Path(argv[0]).name != Path(__file__).name:
+        return ()
+    return tuple(argv[1:])
+
+
+def data_source(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="streamlit run src/roster_ready/app.py --", exit_on_error=False
+    )
+    handoff.add_source_arguments(parser, ROOT)
+    try:
+        args, unknown = parser.parse_known_args(list(argv))
+    except argparse.ArgumentError as e:
+        raise ValueError(f"參數不對：{e}") from e
+    if unknown:
+        raise ValueError(f"看不懂的參數 {unknown}")
+    return args
+
+
+RULE_FILE = ROOT / "config/eligibility.toml"
+
+
+def file_stamp(source: handoff.Source) -> tuple[tuple[str, int, int] | None, ...]:
+    """交接檔與資格規則的（路徑, 修改時間, 大小）。放進快取條件，檔案改了就重新讀、重新檢查。"""
+    paths = (
+        source.players,
+        source.fielding,
+        source.projections,
+        source.projections_meta,
+        source.defense,
+        source.defense_meta,
+        source.roster,
+        source.overrides,
+        RULE_FILE,
+    )
+    stamps = []
+    for path in paths:
+        try:
+            st_ = path.stat()
+        except OSError:
+            stamps.append(None)
+            continue
+        stamps.append((str(path), st_.st_mtime_ns, st_.st_size))
+    return tuple(stamps)
+
+
+def load_data(
+    argv: tuple[str, ...],
+) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str], tuple]:
+    """回傳（輸入, 名單檔的不可用球員, 名單檔的固定先發, 資料版本）。沒有參數時用假資料。
+
+    資料版本是參數加上檔案的修改時間與大小；版本變了，`reset_player_state` 清掉舊名單的畫面狀態。
+    """
+    args = data_source(argv)
+    source = handoff.source_from_args(args)
+    if source is None:
+        return (*_fake_data(), ("fake",))
+    stamp = file_stamp(source)
+    return (*_real_data(source, args.a, stamp), (argv, stamp))
+
+
+# 教練設定與情境種類和名單無關，換資料時保留；其他畫面狀態（名單表的編輯、缺陣選擇、
+# 上次的缺陣比較、球員視窗、球場圖選取等）都依球員，換資料時清掉。
+KEEP_ON_NEW_DATA = ("level_", "gate_", "example", "case_kind", "data_version")
+
+
+def reset_player_state(version: tuple) -> None:
+    """同一個 session 裡資料改了（例如名單檔更新）就清掉依球員的畫面狀態。
+
+    名單表的編輯以列號記住，舊的缺陣比較存的是舊名單的 ID；沿用會套到別人或查不到人。
+    """
+    previous = st.session_state.get("data_version")
+    if previous is not None and previous != version:
+        for key in list(st.session_state):
+            if not str(key).startswith(KEEP_ON_NEW_DATA):
+                del st.session_state[key]
+    st.session_state["data_version"] = version
+
+
+@st.cache_data(show_spinner="讀取資料…")
+def _fake_data() -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str]]:
+    return scenario.fake_inputs(), (), {}
+
+
+@st.cache_data(show_spinner="讀取資料…")
+def _real_data(
+    source: handoff.Source, a: float, stamp: tuple
+) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str]]:
+    """`stamp` 只當快取條件，函式裡不用：檔案變了 `stamp` 就不同，Streamlit 會重算。
+
+    名稱不能以底線開頭，否則 Streamlit 不把它算進快取條件。
+    """
+    del stamp
+    try:
+        rule = eligibility.load_rule(RULE_FILE)
+    except Exception as e:
+        raise ValueError(f"讀不了資格規則 {RULE_FILE}：{type(e).__name__}: {e}") from e
+    loaded = handoff.load(source, a, rule)
+    return loaded.inputs, loaded.unavailable, dict(loaded.fixed)
 
 
 @st.cache_data
@@ -205,14 +325,22 @@ def coach_sidebar(
 NOT_FIXED = "不固定"  # 名單表「固定先發」的預設值；空值（None 或空字串）在表格上會顯示英文 None。
 
 
-def roster_tab(inputs: scenario.Inputs) -> tuple[tuple[str, ...], dict[str, str], list[str]]:
-    """回傳（不可用球員, 固定先發, 衝突訊息）。有衝突時不求解，避免默默丟掉硬限制。"""
+def roster_tab(
+    inputs: scenario.Inputs,
+    listed_unavailable: tuple[str, ...] = (),
+    listed_fixed: dict[str, str] | None = None,
+) -> tuple[tuple[str, ...], dict[str, str], list[str]]:
+    """回傳（不可用球員, 固定先發, 衝突訊息）。有衝突時不求解，避免默默丟掉硬限制。
+
+    `listed_unavailable`、`listed_fixed` 是名單檔上的狀態，當作表格的初始值。
+    """
     st.subheader("今天的名單")
     st.caption("取消勾選「可上場」表示當天不可用（傷病、輪休）；健康基準與缺陣測試都會套用。")
     base = inputs.players[["player_id", "player_name"]].copy()
     base["value_per_game"] = inputs.value_per_pa.reindex(base["player_id"]).to_numpy() * inputs.a
-    base["available"] = True
-    base["fixed"] = NOT_FIXED
+    base["available"] = ~base["player_id"].isin(listed_unavailable)
+    fixed_at = {pid: pos for pos, pid in (listed_fixed or {}).items()}
+    base["fixed"] = [fixed_at.get(pid, NOT_FIXED) for pid in base["player_id"]]
     edited = st.data_editor(
         base,
         key="roster_editor",
@@ -258,7 +386,7 @@ def roster_field_section(
 ) -> None:
     """今天名單的健康基準陣容（目前教練設定，還沒有模擬缺陣）。
 
-    改了「可上場」或「固定先發」時，和名單未調整時比較：換人的守位淡藍底、不可上場灰字、
+    改了「可上場」或「固定先發」時，和名單未調整時比較：移防淡藍底、新進先發淡紫底、不可上場灰字、
     固定先發標「固定」。沒改時只畫陣容，不標變動。
     """
     st.subheader("今天名單的健康基準陣容")
@@ -336,26 +464,51 @@ def show_infeasible(result: sv.SolveResult, names: dict[str, str], title: str) -
     st.error("\n".join(lines), icon=ICON_ERROR)
 
 
-def lineup_table(report: scenario.Report) -> pd.DataFrame:
-    names = report.names
+def lineup_columns(report: scenario.Report) -> dict[str, dict[str, str]]:
     h, o = report.healthy, report.outage
-    cols = {
+    return {
         "健康基準（加權）": h.weighted.best.assignment,
         "缺陣後・純打擊": o.pure.best.assignment,
         "缺陣後・加權": o.weighted.best.assignment,
     }
-    frame = pd.DataFrame({k: {pos: names[v[pos]] for pos in POSITIONS} for k, v in cols.items()})
+
+
+def level_text(levels: Mapping[str, str], pos: str) -> str:
+    return coach.LEVEL_LABELS[levels[pos]] if pos in levels and pos != "DH" else "—"
+
+
+def lineup_table(report: scenario.Report) -> pd.DataFrame:
+    """陣容比較表：第一欄是各守位的教練重視（DH 沒有守備偏好，標 —），其後三套配置。"""
+    names, levels = report.names, report.scenario.levels
+    frame = pd.DataFrame(
+        {k: {pos: names[v[pos]] for pos in POSITIONS} for k, v in lineup_columns(report).items()}
+    )
+    frame.insert(0, LEVEL_COLUMN, [level_text(levels, pos) for pos in POSITIONS])
     frame.index = [pos_label(p) for p in POSITIONS]
     return frame
 
 
-def highlight_changes(frame: pd.DataFrame) -> pd.DataFrame:
-    base = frame.iloc[:, 0]
-    styles = pd.DataFrame("", index=frame.index, columns=frame.columns)
-    for col in frame.columns[1:]:
-        styles.loc[frame[col] != base, col] = CHANGED_BG
-    styles.loc[frame.iloc[:, 1] != frame.iloc[:, 2], frame.columns[2]] += "; font-weight: 700"
-    return styles
+def level_style(levels: Mapping[str, str], pos: str) -> str:
+    """偏好欄的字色：橘＝重打擊、灰＝平衡、青＝重守備，和側欄、球場圖圓點一致。"""
+    if pos == "DH" or pos not in levels:
+        return f"color: {charts.TICK}"
+    return f"color: {charts.LEVEL_INK[levels[pos]]}; font-weight: 600"
+
+
+def lineup_styles(report: scenario.Report) -> pd.DataFrame:
+    """陣容比較表的樣式：和健康基準比，移防淡藍、新進先發淡紫；粗體是純打擊與加權推薦不同。"""
+    cols = lineup_columns(report)
+    base, pure, weighted = cols.values()
+    levels = report.scenario.levels
+    rows = []
+    for pos in POSITIONS:
+        row = {LEVEL_COLUMN: level_style(levels, pos), next(iter(cols)): ""}
+        for name, assign in list(cols.items())[1:]:
+            row[name] = STATE_BG.get(charts.change_state(base, assign, pos), "")
+        if pure[pos] != weighted[pos]:
+            row["缺陣後・加權"] = "; ".join(filter(None, [row["缺陣後・加權"], "font-weight: 700"]))
+        rows.append(row)
+    return pd.DataFrame(rows, index=[pos_label(p) for p in POSITIONS])
 
 
 def outage_tab(
@@ -496,9 +649,13 @@ def outage_body(report: scenario.Report) -> None:
     )
 
     st.subheader("陣容比較")
-    st.caption("淡藍底：和健康基準不同；粗體：純打擊與加權推薦不同的守位。")
+    st.caption(
+        f"和健康基準比，{CHANGE_LEGEND}；粗體：純打擊與加權推薦不同的守位。"
+        "教練重視的顏色和側欄一致：橘＝重打擊、灰＝平衡、青＝重守備。"
+    )
     frame = lineup_table(report)
-    st.dataframe(frame.style.apply(highlight_changes, axis=None), width="stretch")
+    styles = lineup_styles(report)
+    st.dataframe(frame.style.apply(lambda _: styles, axis=None), width="stretch")
 
     depth_section(report)
     flip_section(report)
@@ -580,6 +737,7 @@ def field_section(
         single_points,
         gone_label=gone_label,
         fixed=fixed,
+        levels=report.scenario.levels,
     )
     nonce = st.session_state.get(f"{key}_nonce", 0)
     chart_key = f"{key}_{nonce}"
@@ -598,8 +756,15 @@ def field_section(
         width="content",
     )
     legend = []
-    if (data["pills"]["state"] == "changed").any():
-        legend.append(f"淡藍底：和{base_label}不同")
+    states = set(data["pills"]["state"])
+    kinds = [
+        txt
+        for st_, txt in (("moved", "淡藍底＝移防"), ("new", "淡紫底＝新進先發"))
+        if st_ in states
+    ]
+    if kinds:
+        legend.append(f"和{base_label}比：{'、'.join(kinds)}")
+    legend.append("位置旁圓點：橘＝重打擊、灰＝平衡、青＝重守備")
     if not data["heads"].empty:
         legend.append("箭頭：移防")
     if not data["notes"].empty:
@@ -1049,7 +1214,10 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
 
     def mark(f: pd.DataFrame) -> pd.DataFrame:
         styles = pd.DataFrame("", index=f.index, columns=f.columns)
-        styles.loc[f["補強後"] != f["不補強"], "補強後"] = CHANGED_BG
+        styles["補強後"] = [
+            STATE_BG.get(charts.change_state(before.assignment, after.assignment, p), "")
+            for p in POSITIONS
+        ]
         return styles
 
     lines = []
@@ -1062,6 +1230,7 @@ def detail_section(result: reinforcement.Comparison, weighted: bool) -> None:
         else:
             lines.append(f"- {who}：{m.before} → {m.after}")
     right.container(key="detail_moves").markdown("\n".join(lines) if lines else "陣容不變。")
+    st.caption(f"和不補強比，{CHANGE_LEGEND}。")
     st.dataframe(frame.style.apply(mark, axis=None), width="stretch")
 
 
@@ -1130,12 +1299,13 @@ def _num(x: float | None, digits: int = 3) -> str:
 def why_card(card: reason_card.Card, names: dict[str, str]) -> None:
     pick, alt = card.pick, card.alternative
     with st.container(border=True, key=f"why_{card.position}"):
-        tag = (
-            "新進先發"
-            if not any(m.player_id == pick.player_id and m.before for m in card.moves)
-            else "移防"
+        moved = any(m.player_id == pick.player_id and m.before for m in card.moves)
+        tag, kind = ("移防", "moved") if moved else ("新進先發", "new")
+        st.markdown(
+            f"#### {html.escape(pos_label(card.position))}・{html.escape(names[pick.player_id])}"
+            f'<span class="rr-tag rr-tag-{kind}">{tag}</span>',
+            unsafe_allow_html=True,
         )
-        st.markdown(f"#### {pos_label(card.position)}・{names[pick.player_id]}　`{tag}`")
         st.markdown(reason_card.reason_text(card, names))
         left, right = st.columns(2, gap="large")
         rows = {"進攻（每場）": [_num(pick.batting)]}
@@ -1231,18 +1401,25 @@ def full_notes(expl: reason_card.Explanation, names: dict[str, str]) -> list[str
 def main() -> None:
     st.set_page_config(page_title="陣容有備 Roster Ready", page_icon="⚾", layout="wide")
     st.html(f"<style>{THEME_CSS.read_text(encoding='utf-8')}</style>")
-    inputs = load_inputs()
+    try:
+        inputs, listed_unavailable, listed_fixed, version = load_data(data_argv())
+    except ValueError as e:  # HandoffError 也是 ValueError；設定檔讀不了也回報，不丟 traceback
+        st.error(f"讀不了資料：{e}", icon=ICON_ERROR)
+        st.stop()
+    reset_player_state(version)
     scale, settings = load_settings()
     if inputs.is_fake:
         st.warning(f"目前使用{inputs.label}，球員與數字都不是真實資料。", icon=":material/science:")
     levels, gates = coach_sidebar(scale, settings)
+    if not inputs.is_fake:
+        st.sidebar.caption(f"資料：{inputs.label}")
     # 假資料不是 Rebas Open Data，不宣稱授權；文字和匯出的 JSON 一致（#38）。
     st.sidebar.caption(SYNTHETIC_SOURCE["note"] if inputs.is_fake else REBAS_SOURCE["attribution"])
 
     roster, outage, reinforce, explain = st.tabs(["名單設定", "缺陣測試", "補強比較", "結果說明"])
     with roster:
         page_head("roster", "名單設定", "今天誰能上、誰固定先發，以及每個人過去守過哪些位置。")
-        unavailable, fixed, conflicts = roster_tab(inputs)
+        unavailable, fixed, conflicts = roster_tab(inputs, listed_unavailable, listed_fixed)
     with outage:
         page_head("outage", "缺陣測試", "少了誰，誰補上，每場少打多少分。")
     with reinforce:

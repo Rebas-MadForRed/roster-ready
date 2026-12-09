@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import hashlib
 import json
@@ -184,6 +185,7 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         a=float(a),
         rule=rule,
         overrides=overrides,
+        defense_missing=frozenset(defense_missing),
         label=(
             f"{source.team_id} 名單 {source.as_of_date}"
             f"（資料截止 {source.cutoff_date}，不含當日；進攻 {source.model_version}、"
@@ -194,6 +196,46 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
     fixed_rows = roster[roster["fixed_position"] != ""]
     fixed = dict(zip(fixed_rows["fixed_position"], fixed_rows["player_id"], strict=True))
     return Handoff(inputs, unavailable, fixed, frozenset(defense_missing), source)
+
+
+# --- 命令列參數（缺陣 CLI 與 Streamlit 共用） ---
+
+SOURCE_OPTIONS: tuple[str, ...] = (
+    "team",
+    "as_of",
+    "cutoff",
+    "model_version",
+    "defense_version",
+    "a",
+)
+
+
+def add_source_arguments(parser: argparse.ArgumentParser, root: Path) -> None:
+    """加上指定一組交接檔的參數：`--root`、`--team`、`--as-of`、`--cutoff`、版本與 `--a`。"""
+    parser.add_argument("--root", type=Path, default=root, help="交接檔所在的 repo 根目錄")
+    parser.add_argument("--team", help="Rebas team_id")
+    parser.add_argument("--as-of", help="名單日期 YYYY-MM-DD")
+    parser.add_argument("--cutoff", help="資料截止日 YYYY-MM-DD（不含當日）")
+    parser.add_argument("--model-version", help="projections 的 model_version")
+    parser.add_argument("--defense-version", help="defense_scores 的 defense_version")
+    parser.add_argument("--a", type=float, help="每個棒次每場平均打席數（由訓練期資料計算）")
+
+
+def option_flag(name: str) -> str:
+    return f"--{name.replace('_', '-')}"
+
+
+def source_from_args(args: argparse.Namespace) -> Source | None:
+    """全部沒給回傳 None（用假資料）；給了部分就報錯，列出缺哪些。`a` 另外從 `args.a` 取。"""
+    given = [n for n in SOURCE_OPTIONS if getattr(args, n) is not None]
+    if not given:
+        return None
+    lacking = [option_flag(n) for n in SOURCE_OPTIONS if getattr(args, n) is None]
+    if lacking:
+        raise HandoffError(f"真實資料還需要 {' '.join(lacking)}")
+    return Source(
+        args.root, args.team, args.as_of, args.cutoff, args.model_version, args.defense_version
+    )
 
 
 # --- 各表檢查 ---

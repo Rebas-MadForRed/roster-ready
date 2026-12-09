@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -11,7 +11,6 @@ from zipfile import ZipFile
 
 import numpy as np
 
-POSITIONS = ("C", "1B", "2B", "3B", "SS", "LF", "CF", "RF")
 SIDES = ("away", "home")
 # The first projection category includes more than outs.
 HITS_AND_WALKS = {"uBB": 1, "IBB": 1, "HBP": 1, "1B": 2, "2B": 3, "3B": 4, "HR": 5, "IHR": 5}
@@ -99,110 +98,3 @@ def identities(box):
     for row in box:
         names[row["playerName"]].add(row["playerId"])
     return {name: next(iter(ids)) for name, ids in names.items() if len(ids) == 1}
-
-
-def fielders(pa, lookup):
-    names = pa.get("fielderNames")
-    return (
-        {
-            pos: lookup[name]
-            for pos, name in zip(POSITIONS, names[1:], strict=True)
-            if name in lookup
-        }
-        if isinstance(names, list) and len(names) == 9
-        else {}
-    )
-
-
-def opening_lineup(game, side):
-    """Recover a complete opening lineup only when the batting and fielding records align."""
-    opposite = "home" if side == "away" else "away"
-    defensive_pas = game[f"{opposite}PAList"]
-    box = game[f"{side}BatterBox"]
-    starting = {}
-    for row in box:
-        if 1 <= row["order"] <= 9:
-            starting.setdefault(row["order"], row["playerId"])
-    if not defensive_pas or len(starting) != 9 or len(set(starting.values())) != 9:
-        return None
-    lineup = fielders(defensive_pas[0], identities(box))
-    other = set(starting.values()) - set(lineup.values())
-    if len(lineup) != 8 or len(set(lineup.values())) != 8 or len(other) != 1:
-        return None
-    return {**lineup, "DH": other.pop()}
-
-
-def collect(games, cutoff):
-    """Collect only games played strictly before cutoff. Never use released RE/RE24 values."""
-    player_counts = defaultdict(lambda: np.zeros(6, dtype=int))
-    league_counts = defaultdict(lambda: np.zeros(6, dtype=int))
-    exposure = defaultdict(Counter)
-    people, aliases, teams, checks = {}, defaultdict(set), {}, defaultdict(Counter)
-    for game in games:
-        day = game_day(game)
-        if day >= cutoff:
-            continue
-        y = day.year
-        checks[y]["games"] += 1
-        for side, opponent in (("home", "away"), ("away", "home")):
-            team = game[f"{side}TeamId"]
-            teams[team] = game[side + "Team"]
-            box = game[side + "BatterBox"]
-            lookup = identities(box)
-            box_pa, completed_pa = Counter(), Counter()
-            for row in box:
-                pid, name = row["playerId"], row["playerName"]
-                counts = batting_counts(row)
-                people[pid] = name
-                aliases[pid].add(name)
-                player_counts[pid, y] += counts
-                league_counts[y] += counts
-                checks[y]["box_pa"] += int(counts.sum())
-                box_pa[pid] += int(counts.sum())
-            for pa in game[side + "PAList"]:
-                result = pa.get("result")
-                checks[y]["raw_pa_rows"] += 1
-                if pa.get("batterName") not in lookup:
-                    checks[y]["unresolved_batter_rows"] += 1
-                if result in NO_RESULT:
-                    checks[y]["no_result_rows"] += 1
-                else:
-                    checks[y]["completed_pa_rows"] += 1
-                    if pa.get("batterName") in lookup:
-                        completed_pa[lookup[pa["batterName"]]] += 1
-                    if result not in OTHER and result not in HITS_AND_WALKS:
-                        checks[y][f"other_source_code:{result}"] += 1
-            for pid in sorted(set(box_pa) | set(completed_pa)):
-                if box_pa[pid] != completed_pa[pid]:
-                    label = f"{y}-G{game['seq']}/{side}/{pid}"
-                    checks[y]["player_game_pa_disagreements"] += 1
-                    checks[y][f"pa_disagreement:{label}:box_minus_play"] = (
-                        box_pa[pid] - completed_pa[pid]
-                    )
-            seen = set()
-            for pa in game[opponent + "PAList"]:
-                names = pa.get("fielderNames")
-                if not isinstance(names, list) or len(names) != 9:
-                    checks[y]["no_position_lineup_rows"] += 1
-                    continue
-                if pa.get("result") in NO_RESULT:
-                    # The first pre-play record can still establish the opener.
-                    continue
-                resolved = fielders(pa, lookup)
-                checks[y]["blank_position_slots"] += sum(not name for name in names[1:])
-                checks[y]["unresolved_nonblank_position_slots"] += sum(
-                    bool(name) and name not in lookup for name in names[1:]
-                )
-                for pos, pid in resolved.items():
-                    key = pid, team, y, pos
-                    exposure[key]["pa_fielded"] += 1
-                    seen.add(key)
-            # Starts refer to the first recorded defensive alignment, even
-            # when a runner-only action interrupted that first PA.
-            defensive_pas = game[opponent + "PAList"]
-            starts = fielders(defensive_pas[0], lookup) if defensive_pas else {}
-            for key in seen:
-                exposure[key]["games"] += 1
-                if starts.get(key[-1]) == key[0]:
-                    exposure[key]["starts"] += 1
-    return player_counts, league_counts, exposure, people, aliases, teams, checks
