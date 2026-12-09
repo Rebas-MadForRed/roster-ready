@@ -1,7 +1,6 @@
 """球場圖（`charts.field_data`／`field_chart`）、球員資訊（`player.profile`）與畫面上的球員視窗。"""
 
 import dataclasses
-import json
 from pathlib import Path
 
 import pytest
@@ -249,12 +248,27 @@ def test_field_level_dots_skip_dh(report):
     assert all(pills.at[p, "level"] == levels[p] for p in POSITIONS if p != "DH")
     # 圓點在位置代號左邊、膠囊裡面
     assert ((pills["dot_x"] < pills["x"]) & (pills["dot_x"] > pills["x1"])).all()
-    spec = json.dumps(
-        charts.field_chart(charts.field_data(base, base, report.names, levels=levels)).to_dict()
-    )
-    assert '"circle"' in spec
-    # 圓點直接給色碼，不建 level 比例尺；否則圖層共用 color 比例尺，球員名字會被染成偏好色
-    assert '"field": "level"' not in spec
+    chart = charts.field_chart(charts.field_data(base, base, report.names, levels=levels))
+    spec = chart.to_dict()
+    circles = [i for i, layer in enumerate(spec["layer"]) if _mark(layer) == "circle"]
+    assert len(circles) == 1
+    # 圓點直接給色碼（scale 為 null），不建比例尺；否則圖層共用 color 比例尺，球員名字會被染成偏好色
+    color = spec["layer"][circles[0]]["encoding"]["color"]
+    assert color["field"] == "dot" and "scale" in color and color["scale"] is None
+    dots = chart.layer[circles[0]].data.set_index("position")
+    assert all(dots.at[p, "dot"] == charts.LEVEL_DOT[levels[p]] for p in dots.index)
+    # 有比例尺的 color 只剩膠囊狀態，值域裡不會混進色碼
+    domains = [
+        layer["encoding"]["color"]["scale"]["domain"]
+        for layer in spec["layer"]
+        if (layer.get("encoding", {}).get("color") or {}).get("scale")
+    ]
+    assert domains and all(d == list(charts.STATES) for d in domains)
+
+
+def _mark(layer: dict) -> str:
+    mark = layer.get("mark")
+    return mark.get("type") if isinstance(mark, dict) else mark
 
 
 def test_candidate_missing_defense_is_not_reported_as_model(inputs, sc):
