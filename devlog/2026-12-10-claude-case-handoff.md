@@ -1,7 +1,7 @@
 # 2026-12-10 產生真實案例缺陣日的交接檔（case07、case08）
 
 - 作者：Claude Code
-- Branch／PR：`claude/case-handoff`／（開 PR 後補）
+- Branch／PR：`claude/case-handoff`／#56
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
