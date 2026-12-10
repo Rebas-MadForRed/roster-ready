@@ -335,7 +335,8 @@ def test_rerun_keeps_manual_roster_and_candidates(tmp_path, monkeypatch, capsys,
         assert "h1" in roster.read_text(encoding="utf-8")
 
 
-def test_candidates_skip_players_on_kept_manual_roster(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("listed_id", ["new2", " new2 "])  # 交接載入會去頭尾空白
+def test_candidates_skip_players_on_kept_manual_roster(tmp_path, monkeypatch, capsys, listed_id):
     """Codex 審查（#58 第 2 輪）：人工名單加了缺陣日後才上場的人，重產候選人時不再列他。"""
     write_projection(tmp_path)
     late = {"playerId": "new2", "playerName": "後來", "PA": 3}  # 缺陣日後才上場、守 C
@@ -351,7 +352,7 @@ def test_candidates_skip_players_on_kept_manual_roster(tmp_path, monkeypatch, ca
     manual = tmp_path / "data/manual"
     manual.mkdir(parents=True)
     roster = manual / "roster_HOME_2026-07-01.csv"
-    roster.write_text("player_id,status\nh1,available\nnew2,available\n", encoding="utf-8")
+    roster.write_text(f"player_id,status\nh1,available\n{listed_id},available\n", encoding="utf-8")
 
     assert run_cli(tmp_path, monkeypatch, games, "--candidates-only") == 0
     table = pd.read_csv(manual / "candidates_HOME_2026-07-01.csv", dtype=str)

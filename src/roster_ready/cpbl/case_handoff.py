@@ -328,7 +328,9 @@ def write_candidates(
     roster = root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
     listed: set[str] = set()
     if roster.exists():  # 欄位不對由 handoff.load 報錯；這裡只用來排除重複
-        listed = set(pd.read_csv(roster, dtype=str).get("player_id", pd.Series(dtype=str)))
+        # 讀法與 handoff._roster 一致（字串、不轉 NA、去頭尾空白），兩邊才認得是同一人。
+        ids = pd.read_csv(roster, dtype=str, keep_default_na=False).get("player_id")
+        listed = set() if ids is None else set(ids.str.strip())
     table = draft.table
     taken = table["candidate_id"].isin(listed)
     path.parent.mkdir(parents=True, exist_ok=True)
