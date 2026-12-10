@@ -1500,13 +1500,20 @@ def case_picker(cases: list[dict], picked: Mapping) -> None:
 def main() -> None:
     st.set_page_config(page_title="陣容有備 Roster Ready", page_icon="⚾", layout="wide")
     st.html(f"<style>{THEME_CSS.read_text(encoding='utf-8')}</style>")
+    # HandoffError 也是 ValueError；設定檔讀不了也回報，不丟 traceback。
     try:
         cases = case_index(data_argv())
-        by_id = {c["case_id"]: c for c in cases}
-        picked = by_id.get(st.session_state.get("case_pick"), cases[0] if cases else None)
-        inputs, listed_unavailable, listed_fixed, version = load_data(data_argv(), picked)
-    except ValueError as e:  # HandoffError 也是 ValueError；設定檔讀不了也回報，不丟 traceback
+    except ValueError as e:
         st.error(f"讀不了資料：{e}", icon=ICON_ERROR)
+        st.stop()
+    by_id = {c["case_id"]: c for c in cases}
+    picked = by_id.get(st.session_state.get("case_pick"), cases[0] if cases else None)
+    try:
+        inputs, listed_unavailable, listed_fixed, version = load_data(data_argv(), picked)
+    except ValueError as e:
+        st.error(f"讀不了資料：{e}", icon=ICON_ERROR)
+        if cases:  # 某一案的交接檔壞了，留著案例選單，切回可用的案例不必重開
+            case_picker(cases, picked)
         st.stop()
     reset_player_state(version)
     scale, settings = load_settings()

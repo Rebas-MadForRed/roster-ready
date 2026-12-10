@@ -213,6 +213,22 @@ def test_app_switches_real_cases(monkeypatch, src):
     assert at.segmented_control(key="level_C").value == "offense"  # 教練設定保留
 
 
+def test_broken_case_keeps_case_picker(monkeypatch, src):
+    """Codex 審查（#56）：某案交接檔缺檔時仍留著案例選單，能切回可用的案例。"""
+    path = write_case_index(src)
+    (src.root / f"data/manual/roster_{src.team_id}_2026-07-02.csv").unlink()
+    at = run_app(monkeypatch, "--root", str(src.root), "--case-index", str(path))
+    assert not at.exception and not at.error
+    at.selectbox(key="case_pick").set_value("c2").run()
+    assert not at.exception
+    assert any("讀不了資料" in e.value for e in at.error)
+    assert at.selectbox(key="case_pick").value == "c2"  # 錯誤畫面仍有選單
+    at.selectbox(key="case_pick").set_value("c1").run()
+    assert not at.exception and not at.error
+    assert at.selectbox(key="case_pick").value == "c1"
+    assert "FK005" in absent_options(at)
+
+
 def test_case_index_rejects_mixed_and_broken(monkeypatch, src):
     path = write_case_index(src)
     at = run_app(monkeypatch, "--case-index", str(path), "--team", src.team_id)

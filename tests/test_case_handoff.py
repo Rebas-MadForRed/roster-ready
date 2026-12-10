@@ -147,6 +147,29 @@ def test_stamp_projection_keeps_values(tmp_path):
     assert meta["in_season_data_used"] is False
 
 
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"in_season_data_used": True},
+        {"train_seasons": [2025, 2026]},
+        {"train_cutoff_date": "2026-06-01"},
+        {
+            "train_seasons": [2025, 2026],
+            "in_season_data_used": True,
+            "train_cutoff_date": "2026-06-01",
+        },
+    ],
+)
+def test_stamp_projection_rejects_in_season_source(tmp_path, override):
+    folder = write_projection(tmp_path)
+    meta = json.loads((folder / "m.meta.json").read_text(encoding="utf-8"))
+    meta.update(override)
+    (folder / "m.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="不是季前版本"):
+        case_handoff.stamp_projection(tmp_path, "m", dt.date(2026, 7, 1))
+    assert not (folder / "m-cut2026-07-01.parquet").exists()
+
+
 @pytest.mark.parametrize("day", [dt.date(2025, 12, 31), dt.date(2027, 4, 1)])
 def test_stamp_projection_rejects_other_seasons(tmp_path, day):
     write_projection(tmp_path)

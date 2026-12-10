@@ -226,6 +226,27 @@ def lineup_slot_pa(games: list[Game], seasons: set[int]) -> float:
     return total / n / 9
 
 
+def _preseason_problems(meta: dict) -> list[str]:
+    """來源投影不像季前版本的理由；空清單代表可以另存。
+
+    季前版本：沒有標記用了當季資料、訓練球季都早於目標球季、訓練截止日不晚於目標球季 1 月 1 日。
+    """
+    target = meta["target_season"]
+    problems = []
+    if meta.get("in_season_data_used"):
+        problems.append("meta 標記 in_season_data_used=true")
+    train = meta.get("train_seasons") or []
+    if not train:
+        problems.append("沒有 train_seasons")
+    late = sorted(s for s in train if s >= target)
+    if late:
+        problems.append(f"train_seasons 含目標球季 {target} 或之後的 {late}")
+    base_cutoff = dt.date.fromisoformat(meta["train_cutoff_date"])
+    if base_cutoff > dt.date(target, 1, 1):
+        problems.append(f"訓練截止日 {base_cutoff} 晚於 {target}-01-01")
+    return problems
+
+
 def stamp_projection(root: Path, model_version: str, cutoff: dt.date) -> str:
     """把季前固定 Marcel 另存成截止日＝缺陣日的版本（數值不變）；回傳新版本名。
 
@@ -240,6 +261,12 @@ def stamp_projection(root: Path, model_version: str, cutoff: dt.date) -> str:
         raise ValueError(f"缺陣日 {cutoff} 早於 {model_version} 的訓練截止日 {base_cutoff}")
     if cutoff.year != meta["target_season"]:
         raise ValueError(f"缺陣日 {cutoff} 不在 {model_version} 的目標球季 {meta['target_season']}")
+    preseason_problems = _preseason_problems(meta)
+    if preseason_problems:
+        raise ValueError(
+            f"{model_version} 不是季前版本，不能另存成 in_season_data_used=false："
+            + "；".join(preseason_problems)
+        )
     version = f"{model_version}-cut{cutoff.isoformat()}"
     table = pd.read_parquet(src).assign(model_version=version)
     out = src.with_name(f"{version}.parquet")
