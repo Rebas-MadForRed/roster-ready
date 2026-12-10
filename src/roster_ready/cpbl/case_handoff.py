@@ -262,6 +262,19 @@ def check_projection_source(root: Path, model_version: str, cutoff: dt.date) -> 
         raise ValueError(f"缺陣日 {cutoff} 早於 {model_version} 的訓練截止日 {base_cutoff}")
     if cutoff.year != meta["target_season"]:
         raise ValueError(f"缺陣日 {cutoff} 不在 {model_version} 的目標球季 {meta['target_season']}")
+    # 和 defense_trust.read_source 的要求一致，否則要到寫完名單、fielding 之後才被拒。
+    fixed_marcel = (
+        meta.get("model_version") == model_version
+        and meta.get("method") == "marcel"
+        and type(meta.get("n_draws")) is int
+        and meta["n_draws"] == 1
+    )
+    if not fixed_marcel:
+        raise ValueError(
+            f"{model_version} 不是固定 Marcel（meta 要有相同的 model_version、"
+            f"method=marcel、n_draws=1），收到 method={meta.get('method')!r}、"
+            f"n_draws={meta.get('n_draws')!r}、model_version={meta.get('model_version')!r}"
+        )
     problems = _preseason_problems(meta)
     if problems:
         raise ValueError(

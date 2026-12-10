@@ -177,11 +177,24 @@ def test_stamp_projection_rejects_other_seasons(tmp_path, day):
         case_handoff.stamp_projection(tmp_path, "m", day)
 
 
-def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys):
-    """Codex 審查（#56）：來源被拒時不能已經覆寫名單、fielding、players 或案例索引。"""
+@pytest.mark.parametrize(
+    ("override", "reason"),
+    [
+        ({"in_season_data_used": True}, "不是季前版本"),
+        ({"method": "bayes-marcel"}, "不是固定 Marcel"),
+        ({"n_draws": 200}, "不是固定 Marcel"),
+        ({"n_draws": 1.0}, "不是固定 Marcel"),
+        ({"model_version": "other"}, "不是固定 Marcel"),
+    ],
+)
+def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys, override, reason):
+    """Codex 審查（#56）：來源被拒時不能已經覆寫名單、fielding、players 或案例索引。
+
+    守備信任度（defense_trust.read_source）會拒絕的來源，也要在寫檔前就擋下。
+    """
     folder = write_projection(tmp_path)
     meta = json.loads((folder / "m.meta.json").read_text(encoding="utf-8"))
-    meta.update(in_season_data_used=True)
+    meta.update(override)
     (folder / "m.meta.json").write_text(json.dumps(meta), encoding="utf-8")
     actual = {pos: f"x{i}" for i, pos in enumerate(case_handoff.backtest.POSITIONS)}
     ok = case_handoff.backtest.Case("ok", "HOME", "2026-07-01", ("H1",), actual)
@@ -195,7 +208,7 @@ def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys):
     code = case_handoff.main(["--root", str(tmp_path), "--case", "ok", "--model-version", "m"])
 
     assert code == 2
-    assert "不是季前版本" in capsys.readouterr().out
+    assert reason in capsys.readouterr().out
     assert not loaded
     assert roster.read_text(encoding="utf-8") == "原本的名單\n"
     assert not (tmp_path / "data/processed/players.parquet").exists()
