@@ -247,6 +247,30 @@ def _preseason_problems(meta: dict) -> list[str]:
     return problems
 
 
+def check_projection_source(root: Path, model_version: str, cutoff: dt.date) -> dict:
+    """確認來源投影可以另存成截止日 `cutoff` 的季前版本；可以就回傳它的 meta，否則拋 ValueError。
+
+    CLI 在寫任何檔案之前先對每一案跑這一步，免得來源被拒時名單、fielding 已經被覆寫一半。
+    """
+    src = root / "artifacts/projections" / f"{model_version}.parquet"
+    meta_path = src.with_suffix(".meta.json")
+    if not src.exists() or not meta_path.exists():
+        raise ValueError(f"找不到 {src.name} 或它的 meta，先跑 cpbl.projections")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    base_cutoff = dt.date.fromisoformat(meta["train_cutoff_date"])
+    if cutoff < base_cutoff:
+        raise ValueError(f"缺陣日 {cutoff} 早於 {model_version} 的訓練截止日 {base_cutoff}")
+    if cutoff.year != meta["target_season"]:
+        raise ValueError(f"缺陣日 {cutoff} 不在 {model_version} 的目標球季 {meta['target_season']}")
+    problems = _preseason_problems(meta)
+    if problems:
+        raise ValueError(
+            f"{model_version} 不是季前版本，不能另存成 in_season_data_used=false："
+            + "；".join(problems)
+        )
+    return meta
+
+
 def stamp_projection(root: Path, model_version: str, cutoff: dt.date) -> str:
     """把季前固定 Marcel 另存成截止日＝缺陣日的版本（數值不變）；回傳新版本名。
 
@@ -255,18 +279,8 @@ def stamp_projection(root: Path, model_version: str, cutoff: dt.date) -> str:
     meta 另記原版本與原截止日，並註明沒用當季打席（2026-12-10 使用者決定）。
     """
     src = root / "artifacts/projections" / f"{model_version}.parquet"
-    meta = json.loads(src.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    meta = check_projection_source(root, model_version, cutoff)
     base_cutoff = dt.date.fromisoformat(meta["train_cutoff_date"])
-    if cutoff < base_cutoff:
-        raise ValueError(f"缺陣日 {cutoff} 早於 {model_version} 的訓練截止日 {base_cutoff}")
-    if cutoff.year != meta["target_season"]:
-        raise ValueError(f"缺陣日 {cutoff} 不在 {model_version} 的目標球季 {meta['target_season']}")
-    preseason_problems = _preseason_problems(meta)
-    if preseason_problems:
-        raise ValueError(
-            f"{model_version} 不是季前版本，不能另存成 in_season_data_used=false："
-            + "；".join(preseason_problems)
-        )
     version = f"{model_version}-cut{cutoff.isoformat()}"
     table = pd.read_parquet(src).assign(model_version=version)
     out = src.with_name(f"{version}.parquet")
@@ -358,6 +372,17 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [c for c in args.case if c not in cases]
     if unknown:
         parser.error(f"{args.cases.name} 沒有案例 {unknown}")
+    # 寫任何檔案之前先確認每一案的進攻來源都能用；有一案不行就整批不寫。
+    bases: dict[str, str] = {}
+    for cid in args.case:
+        day = dt.date.fromisoformat(cases[cid].absence_date)
+        bases[cid] = args.model_version or projections.model_version(day.year)
+        try:
+            check_projection_source(args.root, bases[cid], day)
+        except ValueError as e:
+            print(f"{cid}：{e}（季前版本用 cpbl.projections --target-season {day.year} 產生）")
+            print("沒有寫出任何檔案。")
+            return 2
     games = load_games(args.rebas)
     teams = team_names(games)
 
@@ -372,14 +397,8 @@ def main(argv: list[str] | None = None) -> int:
     for cid in args.case:
         case = cases[cid]
         day = dt.date.fromisoformat(case.absence_date)
-        base = args.model_version or projections.model_version(day.year)
+        base = bases[cid]
         proj_path = args.root / "artifacts/projections" / f"{base}.parquet"
-        if not proj_path.exists():
-            print(
-                f"\n{cid}：找不到 {proj_path.name}，"
-                f"先跑 cpbl.projections --target-season {day.year}"
-            )
-            return 2
         projected = set(pd.read_parquet(proj_path)["player_id"].astype(str))
         meta = json.loads(proj_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
         a = lineup_slot_pa(games, set(meta["train_seasons"]))

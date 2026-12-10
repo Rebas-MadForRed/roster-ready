@@ -175,3 +175,30 @@ def test_stamp_projection_rejects_other_seasons(tmp_path, day):
     write_projection(tmp_path)
     with pytest.raises(ValueError):
         case_handoff.stamp_projection(tmp_path, "m", day)
+
+
+def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys):
+    """Codex 審查（#56）：來源被拒時不能已經覆寫名單、fielding、players 或案例索引。"""
+    folder = write_projection(tmp_path)
+    meta = json.loads((folder / "m.meta.json").read_text(encoding="utf-8"))
+    meta.update(in_season_data_used=True)
+    (folder / "m.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    actual = {pos: f"x{i}" for i, pos in enumerate(case_handoff.backtest.POSITIONS)}
+    ok = case_handoff.backtest.Case("ok", "HOME", "2026-07-01", ("H1",), actual)
+    monkeypatch.setattr(case_handoff.backtest, "load_cases", lambda _: [ok])
+    loaded = []
+    monkeypatch.setattr(case_handoff, "load_games", lambda _: loaded.append(1) or [])
+    roster = tmp_path / "data/manual/roster_HOME_2026-07-01.csv"
+    roster.parent.mkdir(parents=True)
+    roster.write_text("原本的名單\n", encoding="utf-8")
+
+    code = case_handoff.main(["--root", str(tmp_path), "--case", "ok", "--model-version", "m"])
+
+    assert code == 2
+    assert "不是季前版本" in capsys.readouterr().out
+    assert not loaded
+    assert roster.read_text(encoding="utf-8") == "原本的名單\n"
+    assert not (tmp_path / "data/processed/players.parquet").exists()
+    assert not (tmp_path / "data/processed/fielding").exists()
+    assert not (tmp_path / case_handoff.CASE_INDEX).exists()
+    assert not (folder / "m-cut2026-07-01.parquet").exists()
