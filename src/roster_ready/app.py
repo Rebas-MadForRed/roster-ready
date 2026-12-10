@@ -41,6 +41,7 @@ from roster_ready import (
     handoff,
     player,
     reason_card,
+    rebas_media,
     reinforcement,
     scenario,
 )
@@ -848,28 +849,44 @@ def field_section(
             info,
             sheet[1] not in report.scenario.unavailable,
             defense_v2=bool(report.inputs.defense_v2_note),
+            rebas=rebas_media.has_rebas_page(
+                info.player_id, is_fake=report.inputs.is_fake, is_candidate=info.is_candidate
+            ),
         )
 
 
-def avatar_html(info: player.Profile) -> str:
-    """背號頭像（設計系統 Avatar）：照片來源確定前的佔位；沒有背號時顯示人形。"""
+def avatar_html(info: player.Profile, *, rebas: bool = False) -> str:
+    """球員頭像（設計系統 Avatar）。
+
+    `rebas` 為真（真實資料、Rebas 球員 ID）時疊上 Rebas 球員照片（野球革命已授權），
+    名字下方加 Rebas 球員頁連結。照片載入失敗時圖是空的，露出底下的背號或人形。
+    """
+    # 人形用 CSS 背景圖（`.rr-avatar.person`）：st.html 的消毒會拿掉內嵌 <svg>。
+    kind = "rr-avatar person" if info.jersey_no is None else "rr-avatar"
     if info.jersey_no is None:
-        inner = (
-            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" '
-            'stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/>'
-            '<path d="M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6"/></svg>'
-        )
+        inner = ""
         label = f"{info.name}，沒有背號"
     else:
         inner = f'<span class="n">{info.jersey_no}</span>'
         label = f"{info.name}，背號 {info.jersey_no}"
+    link = ""
+    if rebas:
+        src = rebas_media.photo_src(info.player_id)
+        inner += f'<img src="{html.escape(src)}" alt="" loading="lazy">'
+        label = f"{info.name} 的照片"
+        url = rebas_media.player_url(info.player_id)
+        link = (
+            f'<p class="link"><a href="{html.escape(url)}" target="_blank" '
+            'rel="noopener noreferrer">在 Rebas 看完整數據 ↗</a></p>'
+            f'<p class="credit">{html.escape(rebas_media.PHOTO_CREDIT)}</p>'
+        )
     sub = (f"背號 {info.jersey_no}・" if info.jersey_no is not None else "") + info.player_id
     return (
         '<div class="rr-who">'
-        f'<span class="rr-avatar" role="img" aria-label="{html.escape(label)}">{inner}</span>'
+        f'<span class="{kind}" role="img" aria-label="{html.escape(label)}">{inner}</span>'
         f'<div><p class="role">{html.escape(info.role)}</p>'
         f'<p class="name">{html.escape(info.name)}</p>'
-        f'<p class="sub">{html.escape(sub)}</p></div></div>'
+        f'<p class="sub">{html.escape(sub)}</p>{link}</div></div>'
     )
 
 
@@ -883,9 +900,11 @@ def set_absent(player_id: str, on: bool) -> None:
 
 
 @st.dialog("球員資訊")
-def player_dialog(info: player.Profile, can_simulate: bool, *, defense_v2: bool = False) -> None:
+def player_dialog(
+    info: player.Profile, can_simulate: bool, *, defense_v2: bool = False, rebas: bool = False
+) -> None:
     """球員資訊視窗（設計系統 PlayerSheet）。只列已經算好的數字，不另外估計。"""
-    st.html(avatar_html(info))
+    st.html(avatar_html(info, rebas=rebas))
     rows = [
         ("進攻（每場，相對聯盟平均）", f"{info.offense_per_game:+.3f}（{info.offense_source}）")
     ]
@@ -1533,6 +1552,8 @@ def main() -> None:
         st.sidebar.caption(f"資料：{inputs.label}")
     # 假資料不是 Rebas Open Data，不宣稱授權；文字和匯出的 JSON 一致（#38）。
     st.sidebar.caption(SYNTHETIC_SOURCE["note"] if inputs.is_fake else REBAS_SOURCE["attribution"])
+    if not inputs.is_fake:
+        st.sidebar.caption(rebas_media.PHOTO_CREDIT + "。")
 
     roster, outage, reinforce, explain = st.tabs(["名單設定", "缺陣測試", "補強比較", "結果說明"])
     with roster:

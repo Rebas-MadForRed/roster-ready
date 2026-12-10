@@ -11,6 +11,7 @@
 | 來源 | 用途 | 初始狀態 |
 | --- | --- | --- |
 | [Rebas Open Data](https://github.com/rebas-tw/rebas.tw-open-data) | 中職打席事件、球員與守備紀錄 | 2026-11-21 已下載 2023–2026 例行賽（2023: 300 場，2024–2026 各 360 場），清單與 checksum 見 [`data/manifests/rebas-open-data.json`](../data/manifests/rebas-open-data.json)。LICENSE 為 ODC-By 1.0（公開使用須標示來源並註明授權）；最新 release `v0.1.1-2026` 含 2025、2026 例行賽 zip（各約 7 MB），2023、2024 在較早 release；JSON 巢狀六表（game、batterBox、pitcherBox、PA、event、runner），schema 見該 repo `schema/` |
+| Rebas 球員照片（`usermedia.rebas.tw/p/<player_id>/avatar/default_th`）與球員頁（`rebas.tw/player/<player_id>`） | 介面球員資訊視窗的大頭照與「在 Rebas 看完整數據」連結 | 野球革命已授權本作品使用球員照片（團隊 2026-12-10 告知；授權範圍以野球革命的書面說明為準）。照片不屬 Open Data 的 ODC-By 範圍，介面側欄與球員視窗另標「球員照片：野球革命 Rebas，經授權使用」；`python -m roster_ready.rebas_media` 存到 `data/processed/player_photos/`，不進 Git。2026-12-10 對 `players.parquet` 258 人抓到 220 張，38 人 Rebas 沒有照片（404） |
 | [Retrosheet](https://www.retrosheet.org/eventfile.htm) | MLB 延伸驗證 | 首版延伸項目，尚未取得；使用時加入其指定聲明 |
 | MLB Stats API／Baseball Savant | `customize` 的 MLB 方法驗證與 FRV 參考輸入 | 與 Rebas 資料分開；Rebas 的 ODC-By 授權不涵蓋這些來源。保留 API URL、擷取時間與 checksum；對外使用前另確認各來源的使用條款，不宣稱 MLB 資料採 ODC-By |
 | 人工名單與候選人 CSV | 可用性、資格確認、情境設定 | 尚未建立；不宣稱為當日一軍登錄 |

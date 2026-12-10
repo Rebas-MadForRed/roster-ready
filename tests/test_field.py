@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from roster_ready import charts, coach, fake_data, player, reinforcement, scenario
+from roster_ready import charts, coach, fake_data, player, rebas_media, reinforcement, scenario
 from roster_ready.eligibility import POSITIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,9 +181,41 @@ def test_app_opens_player_dialog_and_simulates_absence():
     at.run()
     assert not at.exception
     assert any("會加到「缺陣測試」" in c.value for c in at.caption)
+    # 假資料不是 Rebas 球員：不放照片，也不連到 Rebas 球員頁
+    sheet = [h.proto.body for h in at.get("html") if 'class="rr-who"' in h.proto.body]
+    assert sheet and "rebas.tw" not in sheet[0] and "<img" not in sheet[0]
     at.button[0].click().run()
     assert not at.exception
     assert at.multiselect(key="absent").value == ["FK005", "FK007"]
+
+
+def test_app_real_data_dialog_links_rebas_and_credits_photo(monkeypatch):
+    # 真實資料：名單球員視窗有照片、Rebas 連結與照片來源；側欄也標照片來源
+    import streamlit as st
+
+    fake = scenario.fake_inputs
+
+    def real_inputs(*args, **kwargs):
+        return dataclasses.replace(fake(*args, **kwargs), is_fake=False)
+
+    monkeypatch.setattr(scenario, "fake_inputs", real_inputs)
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    try:
+        at = app().run()
+        assert not at.exception
+        sidebar = " ".join(c.value for c in at.sidebar.caption)
+        assert rebas_media.PHOTO_CREDIT in sidebar
+        at.session_state["sheet"] = ("outage_field", "FK007")
+        at.run()
+        assert not at.exception
+        sheet = [h.proto.body for h in at.get("html") if 'class="rr-who"' in h.proto.body]
+        assert sheet
+        assert "https://www.rebas.tw/player/FK007" in sheet[0]
+        assert "<img" in sheet[0] and rebas_media.PHOTO_CREDIT in sheet[0]
+    finally:
+        st.cache_data.clear()
+        st.cache_resource.clear()
 
 
 def test_app_dialog_offers_undo_for_absent_player():

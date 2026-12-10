@@ -192,18 +192,8 @@ h3 {
   font-weight: 600;
   color: var(--rr-ink);
 }
-/* 側欄「各守位重視什麼」：選中的那段用偏好色（文字＋圓點），和球場圖位置代號旁的圓點對應。
-   按鈕順序固定是 coach.LEVELS：重打擊、平衡、重守備。 */
-.st-key-levels_group [role="radiogroup"] > button[aria-checked="true"] p::before {
-  content: "";
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 4px;
-  border-radius: 50%;
-  vertical-align: 1px;
-  background: currentColor;
-}
+/* 側欄「各守位重視什麼」：選中的那段文字用偏好色，和球場圖位置代號旁的圓點同色。
+   不加圓點：選中段變寬會讓各列軌道寬度不一。按鈕順序固定是 coach.LEVELS：重打擊、平衡、重守備。 */
 .st-key-levels_group [role="radiogroup"] > button:nth-child(1)[aria-checked="true"] p {
   color: var(--rr-offense-ink);
 }
@@ -514,6 +504,8 @@ h3 {
   align-items: center;
   justify-content: center;
   box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  position: relative;
+  overflow: hidden;
 }
 .rr-avatar .n {
   font-family: var(--rr-font-display);
@@ -523,10 +515,33 @@ h3 {
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
 }
-.rr-avatar svg {
-  width: 36px;
-  height: 36px;
+/* Rebas 球員照片疊在背號／人形上；載入失敗（alt 為空）時不顯示，露出底下的佔位。 */
+.rr-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rr-who .link {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  margin-top: 0.125rem;
+}
+.rr-who .link a {
+  color: var(--rr-primary-ink);
+  text-decoration: none;
+}
+.rr-who .link a:hover {
+  text-decoration: underline;
+}
+.rr-who .credit {
+  font-size: 0.75rem;
+  line-height: 1rem;
   color: var(--rr-ink-muted);
+}
+.rr-avatar.person {
+  background: var(--rr-fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23636366' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='12' cy='8.5' r='3.6'/%3E%3Cpath d='M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6'/%3E%3C/svg%3E") center / 36px no-repeat;
 }
 .rr-who p {
   margin: 0;
