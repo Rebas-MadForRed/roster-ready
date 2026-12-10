@@ -274,3 +274,25 @@ def test_cli_writes_full_handoff_set(tmp_path, monkeypatch):
     assert set(roster.player_id) == {"h1", "h2"}  # 只有有預測的人
     defense = tmp_path / f"artifacts/defense/{entry['defense_version']}.parquet"
     assert defense.exists()
+
+
+def test_candidates_are_players_first_seen_on_or_after_absence():
+    late = {"playerId": "new1", "playerName": "新人", "PA": 3}
+    dh_only = {"playerId": "dh1", "playerName": "代打", "PA": 1}
+    unprojected = {"playerId": "new2", "playerName": "沒預測", "PA": 2}
+    fielders = ["P", "新人", *HOME[1:6], "沒預測", HOME[7]]  # 新人守 C、沒預測守 CF
+    games = [
+        game("2026-04-01", "G1"),
+        game("2026-05-01", "G2", home_fielders=fielders, extra_home=[late, dh_only, unprojected]),
+        game("2025-09-01", "OLD", extra_home=[{"playerId": "old", "playerName": "舊", "PA": 3}]),
+    ]
+    season = case_handoff.season_fielding(games, 2026)
+    projected = {f"h{i}" for i in range(1, 10)} | {"new1", "dh1"}
+    draft = case_handoff.candidates_table(games, "HOME", dt.date(2026, 4, 15), projected, season)
+    table = draft.table
+    assert list(table.candidate_id) == ["new1"]  # 缺陣日前出賽過的 h1–h9 已在名單上
+    row = table.iloc[0]
+    assert (row["name"], row.positions, row.positions_source) == ("新人", "C", "assumed")
+    assert pd.isna(row.value_per_pa) and "05/01 起一軍出賽 1 場" in row.note
+    assert draft.no_projection == (("new2", "沒預測", 2),)
+    assert draft.no_position == (("dh1", "代打"),)

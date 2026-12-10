@@ -10,6 +10,7 @@
 | defense_scores | `artifacts/defense/{defense_version}.parquet`（＋ `.meta.json`） |
 | roster | `data/manual/roster_{team_id}_{as_of_date}.csv` |
 | 資格人工覆寫 | `data/manual/eligibility_overrides.csv`（沒有這個檔就不覆寫） |
+| 補強候選人 | `data/manual/candidates_{team_id}_{as_of_date}.csv`（沒有這個檔就不比較補強） |
 
 依約定「交接檢查」擋下不一致的檔案，不自行修補：
 
@@ -18,6 +19,9 @@
 - 進攻、fielding、守備的截止日相同，且不晚於名單日期；進攻的 `target_season` 是名單日期的球季。
 - 守備 meta 的進攻版本相同；`fielding_source` 的路徑與 sha256 對得上這次讀的 fielding 檔。
 - 守備分數只取第一層 `trust`；沒有紀錄的球員 × 守位以 0 代理，另回傳 `defense_missing` 標示缺資料。
+- 補強候選人：欄位同約定 3.6（`reinforcement.validate_candidates`）；不能已在名單上；
+  `record` 的人要在 players 裡；進攻有 projections 就用、沒有才用表上的 `value_per_pa`，
+  兩者都沒有就擋下，不補造預測。候選人缺資料的守備分數留空，補強比較以 0 代理並標示。
 
 `a`（每個棒次每場的平均打席數）由訓練期資料計算，交接表沒有這一欄，由呼叫端提供。
 """
@@ -35,7 +39,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from roster_ready import eligibility, fake_data, scenario
+from roster_ready import eligibility, fake_data, reinforcement, scenario
 from roster_ready.cpbl import defense_v2
 from roster_ready.eligibility import FIELD_POSITIONS, POSITIONS
 
@@ -115,6 +119,10 @@ class Source:
     def overrides(self) -> Path:
         return self.root / "data/manual/eligibility_overrides.csv"
 
+    @property
+    def candidates(self) -> Path:
+        return self.root / "data/manual" / f"candidates_{self.team_id}_{self.as_of_date}.csv"
+
 
 @dataclass(frozen=True)
 class Handoff:
@@ -157,12 +165,21 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         players = _read_parquet(source.players)
         known = _players(players, problems)
         roster = _roster(source, known, problems)
+        ids = list(roster["player_id"])
+        candidates = _candidates(source, known, ids, problems)
+        extra = [] if candidates is None else list(candidates["candidate_id"])
         fielding = _fielding(source, known, problems)
-        value_per_pa = _projections(source, known, list(roster["player_id"]), problems)
+        value_per_pa = _projections(source, known, ids, problems, extra)
+        if candidates is not None:
+            _candidate_values(candidates, value_per_pa, problems)
         defense_meta = _meta(source.defense_meta)
         defense, defense_missing, method, quality_status = _defense(
-            source, known, list(roster["player_id"]), problems, defense_meta
+            source, known, ids + extra, problems, defense_meta
         )
+        # 候選人缺資料的守位留空：補強比較以 0 代理並標示缺資料（同假資料的做法）。
+        for pid, pos in defense_missing:
+            if pid in extra:
+                defense.at[pid, pos] = float("nan")
     except (TypeError, AttributeError, KeyError) as e:
         # 上面各項檢查沒預料到的型別（例如欄位裡放了 list）：仍回報成交接錯誤，不丟 traceback。
         found = "\n- ".join(["", *problems]) if problems else ""
@@ -170,7 +187,6 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
     if problems:
         raise HandoffError("交接檔不符合約定：\n- " + "\n- ".join(problems))
 
-    ids = list(roster["player_id"])
     table = players.assign(player_id=players["player_id"].astype(str)).set_index("player_id")
     roster_players = pd.DataFrame(
         {"player_id": ids, "player_name": [str(table.at[p, "player_name"]) for p in ids]}
@@ -192,6 +208,7 @@ def load(source: Source, a: float, rule: eligibility.EligibilityRule) -> Handoff
         defense_missing=frozenset(defense_missing),
         defense_v2_method=method,
         defense_quality_status=quality_status,
+        candidates=candidates,
         label=(
             f"{source.team_id} 名單 {source.as_of_date}"
             f"（資料截止 {source.cutoff_date}，不含當日；進攻 {source.model_version}、"
@@ -350,6 +367,38 @@ def _roster(source: Source, known: set[str], problems: list[str]) -> pd.DataFram
     return roster
 
 
+def _candidates(
+    source: Source, known: set[str], roster: list[str], problems: list[str]
+) -> pd.DataFrame | None:
+    """補強候選人表（原樣，補強比較會再標準化）；沒有這個檔回傳 None。"""
+    path = source.candidates
+    if not path.exists():
+        return None
+    where = f"補強候選人 {path.name}"
+    try:
+        raw = pd.read_csv(path, dtype={"candidate_id": str})
+        table = reinforcement.validate_candidates(raw)
+    except Exception as e:  # 目錄、權限、編碼、空檔、欄位或內容不合規定
+        problems.append(f"{where}：{e}")
+        return None
+    on_roster = _sorted(set(table["candidate_id"]) & set(roster))
+    if on_roster:
+        problems.append(f"{where} 有已在名單上的球員 {on_roster}")
+    record = table.loc[table["positions_source"] == "record", "candidate_id"]
+    _unknown(record, known, f"{where}（positions_source = record）", problems)
+    return raw
+
+
+def _candidate_values(table: pd.DataFrame, projected: pd.Series, problems: list[str]) -> None:
+    """候選人沒有 projections 時要在表上填 `value_per_pa`（人工假設），否則不補造預測。"""
+    lacking = table["candidate_id"].map(lambda c: c not in projected.index)
+    blank = table.loc[lacking & table["value_per_pa"].isna(), "candidate_id"]
+    if not blank.empty:
+        problems.append(
+            f"補強候選人 {_sorted(blank)} 沒有 projections，也沒有填 value_per_pa；不補造預測"
+        )
+
+
 def _fielding(source: Source, known: set[str], problems: list[str]) -> pd.DataFrame:
     fielding = _read_parquet(source.fielding)
     _require(fielding, eligibility.FIELDING_COLUMNS, f"fielding {source.fielding.name}")
@@ -424,8 +473,13 @@ def _check_fielding_source(source: Source, value, where: str, problems: list[str
 
 
 def _projections(
-    source: Source, known: set[str], roster: list[str], problems: list[str]
+    source: Source,
+    known: set[str],
+    roster: list[str],
+    problems: list[str],
+    extra: list[str] = (),
 ) -> pd.Series:
+    """名單球員都要有預測；`extra`（補強候選人）有預測才放進回傳值，沒有不算錯。"""
     meta = _meta(source.projections_meta)
     where = source.projections_meta.name
     season = int(source.as_of_date[:4])
@@ -482,7 +536,7 @@ def _projections(
     proj = proj.drop_duplicates("player_id").set_index("player_id")
     values = {
         pid: float(proj.at[pid, "value_per_pa"])
-        for pid in roster
+        for pid in [*roster, *extra]
         if pid in proj.index and _finite(proj.at[pid, "value_per_pa"])
     }
     return pd.Series(values, name="value_per_pa", dtype=float)

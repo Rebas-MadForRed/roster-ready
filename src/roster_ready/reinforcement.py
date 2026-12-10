@@ -68,7 +68,7 @@ def validate_candidates(table: pd.DataFrame) -> pd.DataFrame:
     empty = out.loc[assumed & (out["positions"].map(len) == 0), "candidate_id"]
     if not empty.empty:
         raise ValueError(f"假設守位的候選人必須列出 positions：{sorted(empty)}")
-    out["note"] = out["note"].fillna("").astype(str)
+    out["note"] = out["note"].map(lambda v: "" if pd.isna(v) else str(v))
     out["name"] = out["name"].astype(str)
     out["value_per_pa"] = pd.to_numeric(out["value_per_pa"], errors="raise")
     return out.reset_index(drop=True)

@@ -187,6 +187,7 @@ def file_stamp(source: handoff.Source) -> tuple[tuple[str, int, int] | None, ...
         source.defense_meta,
         source.roster,
         source.overrides,
+        source.candidates,
         RULE_FILE,
     )
     stamps = []
@@ -1103,7 +1104,9 @@ def source_label(name: str, cid: str, positions_assumed: bool, value_assumed: bo
 def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
     names = inputs.names
     if inputs.candidates is None or inputs.candidates.empty:
-        st.info("沒有補強候選人資料（data/manual/candidates.csv）。", icon=ICON_INFO)
+        st.info(
+            "沒有補強候選人資料（data/manual/candidates_{球隊}_{名單日期}.csv）。", icon=ICON_INFO
+        )
         return
     table = reinforcement.validate_candidates(inputs.candidates)
     who = "、".join(names[p] for p in sc.absent) or "（未選缺陣球員，與健康名單比較）"

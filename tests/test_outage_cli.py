@@ -7,7 +7,15 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from roster_ready import coach, eligibility, fake_data, handoff, outage, scenario
+from roster_ready import (
+    coach,
+    eligibility,
+    fake_data,
+    handoff,
+    outage,
+    reinforcement,
+    scenario,
+)
 from roster_ready.eligibility import FIELD_POSITIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -504,3 +512,59 @@ def test_cli_bad_config_files_exit_2(extra, capsys):
     # 設定資料夾不存在：沒有任何設定，報「找不到教練設定」。
     assert outage.main(["--fake", "--absent", "FK005", "--settings-dir", str(ROOT / "nope")]) == 2
     assert "找不到教練設定" in capsys.readouterr().err
+
+
+# --- 補強候選人 ---
+
+
+def write_candidates(source: handoff.Source, rows: list[tuple]) -> None:
+    pd.DataFrame(
+        rows,
+        columns=["candidate_id", "name", "positions", "positions_source", "value_per_pa", "note"],
+    ).to_csv(source.candidates, index=False)
+
+
+def test_handoff_without_candidates_file(src, rule):
+    assert handoff.load(src, A, rule).inputs.candidates is None
+
+
+def test_handoff_reads_candidates(src, rule):
+    add_player(src, "OT001", 0.012)  # 有預測的他隊球員
+    write_candidates(
+        src,
+        [
+            ("OT001", "他隊球員", "SS;2B", "assumed", None, "有預測"),
+            ("NEW01", "外部球員", "LF", "assumed", 0.004, "沒有預測，填假設值"),
+        ],
+    )
+    inputs = handoff.load(src, A, rule).inputs
+    assert list(inputs.candidates["candidate_id"]) == ["OT001", "NEW01"]
+    assert inputs.value_per_pa["OT001"] == pytest.approx(0.012)
+    assert "NEW01" not in inputs.value_per_pa.index  # 沒有預測：補強比較才用表上的假設值
+    assert "OT001" not in inputs.roster
+    # 候選人沒有守備紀錄：留空，補強比較以 0 代理並標示缺資料。
+    assert inputs.defense.loc["OT001"].isna().all()
+
+    s = coach.load_all_settings(ROOT / "config/coach_settings")["example_defense"]
+    scale = coach.load_level_scale(ROOT / "config/coach_levels.toml")
+    sc = scenario.Scenario(dict(s.level), scale, dict(s.min_starts), absent=("FK005",))
+    result = reinforcement.compare(inputs, sc, inputs.candidates)
+    infos = {o.candidate.candidate_id: o.candidate for o in result.options}
+    assert not infos["OT001"].value_assumed and infos["NEW01"].value_assumed
+    assert infos["OT001"].positions_assumed
+    assert "SS" in infos["OT001"].defense_missing
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        ([("FK005", "名單上的人", "SS", "assumed", None, "")], "已在名單上"),
+        ([("NEW01", "外部球員", "LF", "assumed", None, "")], "不補造預測"),
+        ([("NEW01", "外部球員", "", "record", 0.01, "")], "不在 players 裡"),
+        ([("NEW01", "外部球員", "DH", "assumed", 0.01, "")], "不合法的守位"),
+    ],
+)
+def test_handoff_rejects_bad_candidates(src, rule, rows, message):
+    write_candidates(src, rows)
+    with pytest.raises(handoff.HandoffError, match=message):
+        handoff.load(src, A, rule)
