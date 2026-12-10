@@ -21,7 +21,7 @@
 | `artifacts/projections/{model_version}.meta.json` | `model_version`, `method`, `train_seasons`, `train_cutoff_date`, `target_season`, `n_draws`, `seed`, `git_commit`, `data_manifest`, `diagnostics`, `created_at` | A |
 | `data/manual/roster_{team_id}_{as_of_date}.csv` | `team_id`, `as_of_date`, `player_id`, `status`, `fixed_position`, `note` | 人工確認 |
 | `data/manual/eligibility_overrides.csv` | `player_id`, `position`, `action`, `reason`, `decided_by`, `decided_on` | B／人工確認 |
-| `data/manual/candidates.csv` | `candidate_id`, `name`, `positions`, `positions_source`, `value_per_pa`, `note`；多守位以 `;` 分隔 | 人工確認 |
+| `data/manual/candidates_{team_id}_{as_of_date}.csv` | `candidate_id`, `name`, `positions`, `positions_source`, `value_per_pa`, `note`；多守位以 `;` 分隔 | 人工確認 |
 | `artifacts/defense/{defense_version}.parquet` | `defense_version`, `player_id`, `position`, `tier`, `score`, `sample_pa`, `shrunk` | A |
 | `artifacts/defense/{defense_version}.meta.json` | `defense_version`, `tier`, `cutoff_date`, `model_version`, `fielding_source`, `method`, `standardization`, `git_commit`, `created_at` | A |
 | `config/coach_settings/{setting_id}.toml` | `setting_id`, `is_example`, `level.{C…RF}`, `min_starts.{C…RF}`, `note` | B／使用者 |

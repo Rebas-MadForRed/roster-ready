@@ -187,6 +187,7 @@ def file_stamp(source: handoff.Source) -> tuple[tuple[str, int, int] | None, ...
         source.defense_meta,
         source.roster,
         source.overrides,
+        source.candidates,
         RULE_FILE,
     )
     stamps = []
@@ -1100,14 +1101,27 @@ def source_label(name: str, cid: str, positions_assumed: bool, value_assumed: bo
     return f"{name}（{cid}）" + (f"〔{'、'.join(tags)}〕" if tags else "")
 
 
-def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario) -> None:
+# 真實案例的候選人是事後挑的（缺陣日之後才上一軍、守位用整季紀錄），不是當時可用的名單。
+HINDSIGHT_NOTE = (
+    "事後假設情境：候選人是用缺陣日之後的資訊預選的（之後才上一軍的人，守位用整季紀錄），"
+    "缺陣當天不一定能升上來。這裡比較的是「如果當時有這些人」，不是當時可用名單的回測。"
+)
+
+
+def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario, hindsight: bool) -> None:
+    """`hindsight`：真實資料的真實案例（從案例索引開，或使用者選了真實缺陣案例）；
+    這時候選人是事後挑的，用了缺陣日之後的資訊。"""
     names = inputs.names
     if inputs.candidates is None or inputs.candidates.empty:
-        st.info("沒有補強候選人資料（data/manual/candidates.csv）。", icon=ICON_INFO)
+        st.info(
+            "沒有補強候選人資料（data/manual/candidates_{球隊}_{名單日期}.csv）。", icon=ICON_INFO
+        )
         return
     table = reinforcement.validate_candidates(inputs.candidates)
     who = "、".join(names[p] for p in sc.absent) or "（未選缺陣球員，與健康名單比較）"
     st.caption(f"情境沿用「缺陣測試」與側欄設定。缺陣：{who}。每位候選人分別加入名單後重新求解。")
+    if hindsight:
+        st.warning(HINDSIGHT_NOTE, icon=":material/history:")
 
     labels = {
         str(row["candidate_id"]): source_label(
@@ -1586,7 +1600,8 @@ def main() -> None:
     with outage:
         absent, case_kind = outage_tab(inputs, sc, unavailable)
     with reinforce:
-        reinforcement_tab(inputs, dataclasses.replace(sc, absent=absent))
+        hindsight = not inputs.is_fake and (picked is not None or case_kind == "real")
+        reinforcement_tab(inputs, dataclasses.replace(sc, absent=absent), hindsight)
     with explain:
         explain_tab(inputs, dataclasses.replace(sc, absent=absent), settings, case_kind)
 

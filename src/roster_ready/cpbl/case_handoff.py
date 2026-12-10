@@ -7,6 +7,7 @@
 | players | `data/processed/players.parquet` |
 | fielding | `data/processed/fielding/{cutoff_date}.parquet` |
 | 名單 | `data/manual/roster_{team_id}_{as_of_date}.csv` |
+| 補強候選人 | `data/manual/candidates_{team_id}_{as_of_date}.csv` |
 
 截止日＝名單日期＝缺陣日（不含當日），和 `backtest.load_real` 一致。進攻預測與守備信任度
 由 `cpbl.projections`、`cpbl.defense_trust` 產生，不在這裡。
@@ -20,6 +21,11 @@
 - 名單：該隊當季、缺陣日之前出現在打擊成績表的人。只出現在投手成績表、且沒有守過 1–8
   守位的人視為投手，不列入。沒有進攻預測的人依約定「未知球員不補造預測」排除並列出。
   名單是自動推的草稿：狀態一律 available、不固定先發；正式使用前要人確認。
+- 補強候選人：該隊當季在一軍出賽過、但第一次出賽在缺陣日（含）之後的人，也就是缺陣當時
+  不在一軍、之後才上來的人。守位取當季在該隊守過的 1–8 守位（含缺陣日之後），標為假設
+  （`positions_source = assumed`）；進攻用季前預測，沒有預測的人不列入並列出。當季沒守過
+  1–8 守位的人（投手、只代打）不列入。這份名單用到缺陣日之後的出賽，只用來挑「當時二軍
+  有誰」，不進入任何模型；正式使用前要人確認。
 """
 
 from __future__ import annotations
@@ -50,6 +56,14 @@ PLAYER_COLUMNS: tuple[str, ...] = (
     "last_season",
 )
 ROSTER_NOTE = "自動產生：當季缺陣日前出賽，待人工確認"
+CANDIDATE_COLUMNS: tuple[str, ...] = (
+    "candidate_id",
+    "name",
+    "positions",
+    "positions_source",
+    "value_per_pa",
+    "note",
+)
 
 
 def _other(side: str) -> str:
@@ -211,6 +225,125 @@ def roster_table(
         columns=list(handoff.ROSTER_COLUMNS),
     )
     return RosterDraft(table, lacking, pitchers)
+
+
+@dataclass(frozen=True)
+class CandidateDraft:
+    table: pd.DataFrame
+    no_projection: tuple[tuple[str, str, int], ...]  # (player_id, 姓名, 當季打席) 排除的人
+    no_position: tuple[tuple[str, str], ...]  # 當季沒守過 1–8 守位而不列入的人
+
+
+def season_fielding(games: list[Game], season: int) -> pd.DataFrame:
+    """一整季（含缺陣日之後）的守位紀錄，只給補強候選人挑守位用，不進模型。"""
+    table, _ = fielding_table(games, dt.date(season + 1, 1, 1))
+    return table[table["season"] == season]
+
+
+def candidates_table(
+    games: list[Game],
+    team_id: str,
+    as_of: dt.date,
+    projected: set[str],
+    fielding: pd.DataFrame,
+) -> CandidateDraft:
+    """該隊當季第一次一軍出賽在缺陣日（含）之後的人（自動草稿）。`fielding` 是整季守位紀錄。"""
+    first: dict[str, dt.date] = {}
+    played: dict[str, set[str]] = defaultdict(set)
+    pa: Counter = Counter()
+    names: dict[str, str] = {}
+    for game in games:
+        day = game.played_at.date()
+        if day.year != as_of.year:
+            continue
+        for side in SIDES:
+            if game.data[f"{side}TeamId"] != team_id:
+                continue
+            for row in game.data[f"{side}BatterBox"]:
+                pid = row["playerId"]
+                first[pid] = min(first.get(pid, day), day)
+                played[pid].add(game.game_id)
+                pa[pid] += int(row.get("PA") or 0)
+                names[pid] = row["playerName"]
+    later = sorted((p for p in first if first[p] >= as_of), key=lambda p: (-pa[p], p))
+    mine = fielding[(fielding["team_id"] == team_id) & fielding["player_id"].isin(later)]
+    by_pa = mine.groupby(["player_id", "position"])["pa_fielded"].sum().reset_index()
+    positions = {
+        pid: [str(pos) for pos in rows.sort_values("pa_fielded", ascending=False)["position"]]
+        for pid, rows in by_pa.groupby("player_id")
+    }
+    no_position = tuple((p, names[p]) for p in later if p not in positions)
+    fielders = [p for p in later if p in positions]
+    keep = [p for p in fielders if p in projected]
+    lacking = tuple((p, names[p], pa[p]) for p in fielders if p not in projected)
+    table = pd.DataFrame(
+        {
+            "candidate_id": keep,
+            "name": [names[p] for p in keep],
+            "positions": [";".join(positions[p]) for p in keep],
+            "positions_source": "assumed",
+            "value_per_pa": [None] * len(keep),
+            "note": [
+                f"自動產生：{first[p]:%m/%d} 起一軍出賽 {len(played[p])} 場；"
+                "守位依當季一軍紀錄（假設），待人工確認"
+                for p in keep
+            ],
+        },
+        columns=list(CANDIDATE_COLUMNS),
+    )
+    return CandidateDraft(table, lacking, no_position)
+
+
+def _keep_manual(path: Path, what: str, flag: str, overwrite: bool) -> bool:
+    """人工檔已存在且沒有要求覆寫：保留原檔並說明怎麼重產。"""
+    if overwrite or not path.exists():
+        return False
+    print(f"  {what}：保留既有的 {path.name}（可能已人工確認；要重產請加 {flag}）")
+    return True
+
+
+def write_roster(root: Path, case: backtest.Case, draft: RosterDraft, overwrite: bool) -> Path:
+    path = root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
+    if _keep_manual(path, "名單", "--overwrite-rosters", overwrite):
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft.table.to_csv(path, index=False, encoding="utf-8")
+    print(f"  名單：{path.name}（{len(draft.table)} 人，自動草稿，待人工確認）")
+    if draft.no_projection:
+        listed = "、".join(f"{n}（{p}，當季 {pa} 打席）" for p, n, pa in draft.no_projection)
+        print(f"  ⚠ 沒有進攻預測、未列入名單：{listed}")
+    if draft.pitchers:
+        print(f"  視為投手未列入：{'、'.join(n for _, n in draft.pitchers)}")
+    return path
+
+
+def write_candidates(
+    root: Path, case: backtest.Case, draft: CandidateDraft, overwrite: bool
+) -> Path:
+    path = root / "data/manual" / f"candidates_{case.team_id}_{case.absence_date}.csv"
+    if _keep_manual(path, "補強候選人", "--overwrite-candidates", overwrite):
+        return path
+    # 名單檔可能是保留下來的人工版本（人工加了缺陣日後才上場的人）；已在名單上的不當候選人，
+    # 否則 handoff.load 會因「候選人已在名單上」拒絕整案。
+    roster = root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
+    listed: set[str] = set()
+    if roster.exists():  # 欄位不對由 handoff.load 報錯；這裡只用來排除重複
+        # 讀法與 handoff._roster 一致（字串、不轉 NA、去頭尾空白），兩邊才認得是同一人。
+        ids = pd.read_csv(roster, dtype=str, keep_default_na=False).get("player_id")
+        listed = set() if ids is None else set(ids.str.strip())
+    table = draft.table
+    taken = table["candidate_id"].isin(listed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table[~taken].to_csv(path, index=False, encoding="utf-8")
+    print(f"  補強候選人：{path.name}（{int((~taken).sum())} 人，自動草稿，待人工確認）")
+    if taken.any():
+        print(f"  已在名單上、未列入候選人：{'、'.join(table.loc[taken, 'name'])}")
+    if draft.no_projection:
+        listed = "、".join(f"{n}（{p}，當季 {pa} 打席）" for p, n, pa in draft.no_projection)
+        print(f"  ⚠ 沒有進攻預測、未列入候選人：{listed}")
+    if draft.no_position:
+        print(f"  當季沒守過 1–8 守位、未列入候選人：{'、'.join(n for _, n in draft.no_position)}")
+    return path
 
 
 def lineup_slot_pa(games: list[Game], seasons: set[int]) -> float:
@@ -389,6 +522,15 @@ def _check_case(args: argparse.Namespace, case: backtest.Case) -> dict:
     return {"case": case, "day": day, "base": base, "meta": meta, "projected": projected}
 
 
+def _plan_candidates(plan: dict, games: list[Game], seasons: dict[int, pd.DataFrame]) -> None:
+    case, day = plan["case"], plan["day"]
+    if day.year not in seasons:
+        seasons[day.year] = season_fielding(games, day.year)
+    plan["candidates"] = candidates_table(
+        games, case.team_id, day, plan["projected"], seasons[day.year]
+    )
+
+
 def _plan_case(plan: dict, games: list[Game]) -> None:
     """寫檔前的第二步：算 a、fielding、名單草稿，並先跑守備信任度的計分（只檢查，不寫檔）。"""
     case, day = plan["case"], plan["day"]
@@ -413,6 +555,21 @@ def main(argv: list[str] | None = None) -> int:
         "--model-version",
         help="季前固定 Marcel 的版本；預設依案例球季用 cpbl.projections 的版本名",
     )
+    parser.add_argument(
+        "--candidates-only",
+        action="store_true",
+        help="只寫補強候選人檔，不重寫 players、fielding、名單、進攻、守備與案例索引",
+    )
+    parser.add_argument(
+        "--overwrite-rosters",
+        action="store_true",
+        help="名單檔已存在時重產覆寫（預設保留，可能已人工確認）",
+    )
+    parser.add_argument(
+        "--overwrite-candidates",
+        action="store_true",
+        help="補強候選人檔已存在時重產覆寫（預設保留，可能已人工預選）",
+    )
     args = parser.parse_args(argv)
 
     cases = {c.case_id: c for c in backtest.load_cases(args.cases)}
@@ -429,6 +586,17 @@ def main(argv: list[str] | None = None) -> int:
             plans.append(_check_case(args, cases[cid]))
         where = ""
         games = load_games(args.rebas)
+        seasons: dict[int, pd.DataFrame] = {}
+        for plan in plans:
+            where = f"{plan['case'].case_id}："
+            _plan_candidates(plan, games, seasons)
+        if args.candidates_only:
+            for plan in plans:
+                print(f"\n{plan['case'].case_id} 缺陣日 {plan['day']}")
+                write_candidates(
+                    args.root, plan["case"], plan["candidates"], args.overwrite_candidates
+                )
+            return 0
         players = players_table(games)
         for plan in plans:
             where = f"{plan['case'].case_id}："
@@ -466,15 +634,8 @@ def main(argv: list[str] | None = None) -> int:
             for (gid, team, name, why), n in report.unresolved.most_common(10):
                 print(f"    {gid} {team} {name}：{why}（{n} 打席）")
 
-        path = args.root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        draft.table.to_csv(path, index=False, encoding="utf-8")
-        print(f"  名單：{path.name}（{len(draft.table)} 人，自動草稿，待人工確認）")
-        if draft.no_projection:
-            listed = "、".join(f"{n}（{p}，當季 {pa} 打席）" for p, n, pa in draft.no_projection)
-            print(f"  ⚠ 沒有進攻預測、未列入名單：{listed}")
-        if draft.pitchers:
-            print(f"  視為投手未列入：{'、'.join(n for _, n in draft.pitchers)}")
+        write_roster(args.root, case, draft, args.overwrite_rosters)
+        write_candidates(args.root, case, plan["candidates"], args.overwrite_candidates)
         missing = [p for p in (*case.absent, *case.actual.values()) if p not in projected]
         if missing:
             print(f"  ⚠ 缺陣球員或實際先發沒有進攻預測：{[names.get(p, p) for p in missing]}")
