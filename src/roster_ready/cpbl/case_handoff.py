@@ -294,8 +294,35 @@ def candidates_table(
     return CandidateDraft(table, lacking, no_position)
 
 
-def write_candidates(root: Path, case: backtest.Case, draft: CandidateDraft) -> Path:
+def _keep_manual(path: Path, what: str, flag: str, overwrite: bool) -> bool:
+    """人工檔已存在且沒有要求覆寫：保留原檔並說明怎麼重產。"""
+    if overwrite or not path.exists():
+        return False
+    print(f"  {what}：保留既有的 {path.name}（可能已人工確認；要重產請加 {flag}）")
+    return True
+
+
+def write_roster(root: Path, case: backtest.Case, draft: RosterDraft, overwrite: bool) -> Path:
+    path = root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
+    if _keep_manual(path, "名單", "--overwrite-rosters", overwrite):
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft.table.to_csv(path, index=False, encoding="utf-8")
+    print(f"  名單：{path.name}（{len(draft.table)} 人，自動草稿，待人工確認）")
+    if draft.no_projection:
+        listed = "、".join(f"{n}（{p}，當季 {pa} 打席）" for p, n, pa in draft.no_projection)
+        print(f"  ⚠ 沒有進攻預測、未列入名單：{listed}")
+    if draft.pitchers:
+        print(f"  視為投手未列入：{'、'.join(n for _, n in draft.pitchers)}")
+    return path
+
+
+def write_candidates(
+    root: Path, case: backtest.Case, draft: CandidateDraft, overwrite: bool
+) -> Path:
     path = root / "data/manual" / f"candidates_{case.team_id}_{case.absence_date}.csv"
+    if _keep_manual(path, "補強候選人", "--overwrite-candidates", overwrite):
+        return path
     path.parent.mkdir(parents=True, exist_ok=True)
     draft.table.to_csv(path, index=False, encoding="utf-8")
     print(f"  補強候選人：{path.name}（{len(draft.table)} 人，自動草稿，待人工確認）")
@@ -521,6 +548,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="只寫補強候選人檔，不重寫 players、fielding、名單、進攻、守備與案例索引",
     )
+    parser.add_argument(
+        "--overwrite-rosters",
+        action="store_true",
+        help="名單檔已存在時重產覆寫（預設保留，可能已人工確認）",
+    )
+    parser.add_argument(
+        "--overwrite-candidates",
+        action="store_true",
+        help="補強候選人檔已存在時重產覆寫（預設保留，可能已人工預選）",
+    )
     args = parser.parse_args(argv)
 
     cases = {c.case_id: c for c in backtest.load_cases(args.cases)}
@@ -544,7 +581,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.candidates_only:
             for plan in plans:
                 print(f"\n{plan['case'].case_id} 缺陣日 {plan['day']}")
-                write_candidates(args.root, plan["case"], plan["candidates"])
+                write_candidates(
+                    args.root, plan["case"], plan["candidates"], args.overwrite_candidates
+                )
             return 0
         players = players_table(games)
         for plan in plans:
@@ -583,16 +622,8 @@ def main(argv: list[str] | None = None) -> int:
             for (gid, team, name, why), n in report.unresolved.most_common(10):
                 print(f"    {gid} {team} {name}：{why}（{n} 打席）")
 
-        path = args.root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        draft.table.to_csv(path, index=False, encoding="utf-8")
-        print(f"  名單：{path.name}（{len(draft.table)} 人，自動草稿，待人工確認）")
-        if draft.no_projection:
-            listed = "、".join(f"{n}（{p}，當季 {pa} 打席）" for p, n, pa in draft.no_projection)
-            print(f"  ⚠ 沒有進攻預測、未列入名單：{listed}")
-        if draft.pitchers:
-            print(f"  視為投手未列入：{'、'.join(n for _, n in draft.pitchers)}")
-        write_candidates(args.root, case, plan["candidates"])
+        write_roster(args.root, case, draft, args.overwrite_rosters)
+        write_candidates(args.root, case, plan["candidates"], args.overwrite_candidates)
         missing = [p for p in (*case.absent, *case.actual.values()) if p not in projected]
         if missing:
             print(f"  ⚠ 缺陣球員或實際先發沒有進攻預測：{[names.get(p, p) for p in missing]}")

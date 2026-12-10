@@ -21,9 +21,14 @@
 | case07 統一 2026-07-27 | 2 | |
 | case08 台鋼 2026-04-05 | 14 | 沒有預測：童堉誠、張育豪、盧柏華、蔡袁華辰 |
 
+- Codex 審查（craby，ee198eb）三個 P2 的修正：
+  - 重跑 `case_handoff` 預設保留已存在的名單與候選人檔（可能已人工確認／預選），要重產得加 `--overwrite-rosters`／`--overwrite-candidates`。名單檔的覆寫風險是 #56 就有的，一起補上。
+  - `reinforcement.validate_candidates` 拒絕 `value_per_pa` 為 ±inf，錯誤列出候選人 ID；交接載入時就擋下，不等到求解器。
+  - 從真實案例索引開的資料，補強比較分頁加上「事後假設情境」警告：候選人用了缺陣日之後的資訊，不是當時可用名單的回測。
+
 ## 驗證結果
 
-- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（867 passed）。新增測試：交接讀候選人 1 項、沒有候選人檔 1 項、擋下不合規候選人 4 項、候選人產生 1 項。
+- `uv run ruff check .`、`uv run ruff format --check .`、`uv run pytest` 全過（審查修正後 872 passed；新增重跑保留 2 項、±inf 2 項、事後標示 1 項）。新增測試：交接讀候選人 1 項、沒有候選人檔 1 項、擋下不合規候選人 4 項、候選人產生 1 項。
 - Streamlit 用案例索引開 case03、缺陣選詹子賢：補強比較列出 5 位候選人，徐博瑋補進 C（林吳晉瑋退出先發），其他四位不先發；伺服器沒有錯誤。
 
 ## 決策與假設

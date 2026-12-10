@@ -236,3 +236,20 @@ def test_case_index_rejects_mixed_and_broken(monkeypatch, src):
     path.write_text(json.dumps([{"case_id": "c1"}]), encoding="utf-8")
     at = run_app(monkeypatch, "--case-index", str(path))
     assert any("缺少" in e.value for e in at.error)
+
+
+def test_real_case_candidates_marked_hindsight(monkeypatch, src):
+    """Codex 審查（#58）：真實案例的補強候選人用了缺陣日之後的資訊，補強比較要明標事後假設。"""
+    path = write_case_index(src)
+    pd.DataFrame(
+        [("NEW01", "外部球員", "LF", "assumed", 0.004, "預選")],
+        columns=["candidate_id", "name", "positions", "positions_source", "value_per_pa", "note"],
+    ).to_csv(src.candidates, index=False)
+    at = run_app(monkeypatch, "--root", str(src.root), "--case-index", str(path))
+    assert not at.exception and not at.error
+    assert any("事後假設情境" in w.value for w in at.warning)
+    # 不是從案例索引來的交接檔：不加這個標示。
+    at = run_app(monkeypatch, *source_args(src))
+    assert not at.exception and not at.error
+    assert at.multiselect(key="candidates").value == ["NEW01"]
+    assert not any("事後假設情境" in w.value for w in at.warning)

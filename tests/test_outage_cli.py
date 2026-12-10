@@ -562,6 +562,9 @@ def test_handoff_reads_candidates(src, rule):
         ([("NEW01", "外部球員", "LF", "assumed", None, "")], "不補造預測"),
         ([("NEW01", "外部球員", "", "record", 0.01, "")], "不在 players 裡"),
         ([("NEW01", "外部球員", "DH", "assumed", 0.01, "")], "不合法的守位"),
+        # Codex 審查（#58）：無投影候選人的人工能力值不能是 ±inf，交接時就擋下並列出 ID。
+        ([("NEW01", "外部球員", "LF", "assumed", float("inf"), "")], r"有限數.*NEW01"),
+        ([("NEW01", "外部球員", "LF", "assumed", float("-inf"), "")], r"有限數.*NEW01"),
     ],
 )
 def test_handoff_rejects_bad_candidates(src, rule, rows, message):

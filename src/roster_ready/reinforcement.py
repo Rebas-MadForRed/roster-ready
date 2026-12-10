@@ -22,6 +22,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from roster_ready import scenario
@@ -71,6 +72,10 @@ def validate_candidates(table: pd.DataFrame) -> pd.DataFrame:
     out["note"] = out["note"].map(lambda v: "" if pd.isna(v) else str(v))
     out["name"] = out["name"].astype(str)
     out["value_per_pa"] = pd.to_numeric(out["value_per_pa"], errors="raise")
+    values = out["value_per_pa"]
+    infinite = out.loc[values.notna() & ~np.isfinite(values.astype(float)), "candidate_id"]
+    if not infinite.empty:
+        raise ValueError(f"value_per_pa 必須是有限數（空白表示用 projections）：{sorted(infinite)}")
     return out.reset_index(drop=True)
 
 

@@ -224,13 +224,14 @@ def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys, ov
     assert not list(folder.glob("*-cut*"))
 
 
-def run_cli(tmp_path, monkeypatch, games):
+def run_cli(tmp_path, monkeypatch, games, *extra):
     """用 write_projection 的合法來源 m 跑一案（HOME，缺陣日 2026-07-01）。"""
     actual = {pos: f"x{i}" for i, pos in enumerate(case_handoff.backtest.POSITIONS)}
     case = case_handoff.backtest.Case("ok", "HOME", "2026-07-01", ("h1",), actual)
     monkeypatch.setattr(case_handoff.backtest, "load_cases", lambda _: [case])
     monkeypatch.setattr(case_handoff, "load_games", lambda _: games)
-    return case_handoff.main(["--root", str(tmp_path), "--case", "ok", "--model-version", "m"])
+    args = ["--root", str(tmp_path), "--case", "ok", "--model-version", "m", *extra]
+    return case_handoff.main(args)
 
 
 def nothing_written(tmp_path):
@@ -296,3 +297,39 @@ def test_candidates_are_players_first_seen_on_or_after_absence():
     assert pd.isna(row.value_per_pa) and "05/01 起一軍出賽 1 場" in row.note
     assert draft.no_projection == (("new2", "沒預測", 2),)
     assert draft.no_position == (("dh1", "代打"),)
+
+
+@pytest.mark.parametrize("candidates_only", [False, True])
+def test_rerun_keeps_manual_roster_and_candidates(tmp_path, monkeypatch, capsys, candidates_only):
+    """Codex 審查（#58）：重跑不覆蓋已人工確認的名單與候選人檔，要加旗標才重產。"""
+    write_projection(tmp_path)
+    games = [game("2025-04-01", "G1"), game("2026-04-01", "G2")]
+    only = ("--candidates-only",) if candidates_only else ()
+    assert run_cli(tmp_path, monkeypatch, games) == 0
+    manual = tmp_path / "data/manual"
+    roster = manual / "roster_HOME_2026-07-01.csv"
+    candidates = manual / "candidates_HOME_2026-07-01.csv"
+    assert roster.exists() and candidates.exists()
+    roster.write_text("人工名單\n", encoding="utf-8")
+    candidates.write_text("人工預選\n", encoding="utf-8")
+    capsys.readouterr()
+
+    assert run_cli(tmp_path, monkeypatch, games, *only) == 0
+    assert candidates.read_text(encoding="utf-8") == "人工預選\n"
+    assert roster.read_text(encoding="utf-8") == "人工名單\n"
+    assert "--overwrite-candidates" in capsys.readouterr().out
+
+    flags = (
+        ("--overwrite-candidates",)
+        if candidates_only
+        else (
+            "--overwrite-candidates",
+            "--overwrite-rosters",
+        )
+    )
+    assert run_cli(tmp_path, monkeypatch, games, *only, *flags) == 0
+    assert candidates.read_text(encoding="utf-8").startswith("candidate_id,")  # 重產
+    if candidates_only:
+        assert roster.read_text(encoding="utf-8") == "人工名單\n"  # 只寫候選人
+    else:
+        assert "h1" in roster.read_text(encoding="utf-8")
