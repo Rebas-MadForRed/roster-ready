@@ -1131,10 +1131,15 @@ def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario, hindsight:
         )
         for _, row in table.iterrows()
     }
+    ids = list(table["candidate_id"])
+    # 換案例時 reset_player_state 會清掉 "candidates"，但瀏覽器（persist_state）還留著上一案的選擇，
+    # 只給 default 時畫面會顯示上一案的人。和缺陣選擇一樣，每次都把值寫進 session_state。
+    if "candidates" not in st.session_state:
+        st.session_state["candidates"] = ids
+    st.session_state["candidates"] = [c for c in st.session_state["candidates"] if c in ids]
     chosen = st.multiselect(
         "比較哪些候選人",
-        list(table["candidate_id"]),
-        default=list(table["candidate_id"]),
+        ids,
         format_func=labels.__getitem__,
         key="candidates",
         # 固定先發衝突時不會畫出來；保留選擇，修正後不回到預設。

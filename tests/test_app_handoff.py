@@ -213,6 +213,35 @@ def test_app_switches_real_cases(monkeypatch, src):
     assert at.segmented_control(key="level_C").value == "offense"  # 教練設定保留
 
 
+def test_case_switch_resets_candidate_picker(monkeypatch, src):
+    """換案例後「比較哪些候選人」換成新案例的候選人，不留上一案的選擇。
+
+    原本只給 default，伺服器端清掉了，瀏覽器（persist_state）卻把上一案的人顯示回來；
+    現在每次都把值寫進 session_state。瀏覽器端的顯示另以 Playwright 確認。
+    """
+    path = write_case_index(src)
+    columns = ["candidate_id", "name", "positions", "positions_source", "value_per_pa", "note"]
+    pd.DataFrame(
+        [
+            ("OLD01", "舊甲", "LF", "assumed", 0.004, "c1"),
+            ("OLD02", "舊乙", "C", "assumed", 0.0, "c1"),
+        ],
+        columns=columns,
+    ).to_csv(src.candidates, index=False)
+    pd.DataFrame([("NEW01", "新甲", "SS", "assumed", 0.002, "c2")], columns=columns).to_csv(
+        src.root / f"data/manual/candidates_{src.team_id}_2026-07-02.csv", index=False
+    )
+    at = run_app(monkeypatch, "--root", str(src.root), "--case-index", str(path))
+    assert not at.exception and not at.error
+    assert at.multiselect(key="candidates").value == ["OLD01", "OLD02"]
+    at.multiselect(key="candidates").set_value(["OLD02"]).run()
+    assert at.multiselect(key="candidates").value == ["OLD02"]  # 同一案保留使用者的選擇
+    at.selectbox(key="case_pick").set_value("c2").run()
+    assert not at.exception and not at.error
+    assert at.session_state["candidates"] == ["NEW01"]
+    assert at.multiselect(key="candidates").value == ["NEW01"]
+
+
 def test_broken_case_keeps_case_picker(monkeypatch, src):
     """Codex 審查（#56）：某案交接檔缺檔時仍留著案例選單，能切回可用的案例。"""
     path = write_case_index(src)
