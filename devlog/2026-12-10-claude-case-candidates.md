@@ -1,7 +1,7 @@
 # 2026-12-10 真實案例的補強候選人
 
 - 作者：Claude Code
-- Branch／PR：`claude/case-candidates`／#（開 PR 後補）
+- Branch／PR：`claude/case-candidates`／#58
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
