@@ -248,8 +248,11 @@ def test_real_case_candidates_marked_hindsight(monkeypatch, src):
     at = run_app(monkeypatch, "--root", str(src.root), "--case-index", str(path))
     assert not at.exception and not at.error
     assert any("事後假設情境" in w.value for w in at.warning)
-    # 不是從案例索引來的交接檔：不加這個標示。
+    # 同一份候選檔直接用參數載入：選了真實缺陣案例就同樣標示，假設情境不標。
     at = run_app(monkeypatch, *source_args(src))
     assert not at.exception and not at.error
     assert at.multiselect(key="candidates").value == ["NEW01"]
     assert not any("事後假設情境" in w.value for w in at.warning)
+    at.segmented_control(key="case_kind").set_value("real").run()
+    assert not at.exception and not at.error
+    assert any("事後假設情境" in w.value for w in at.warning)

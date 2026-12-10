@@ -310,13 +310,13 @@ def test_rerun_keeps_manual_roster_and_candidates(tmp_path, monkeypatch, capsys,
     roster = manual / "roster_HOME_2026-07-01.csv"
     candidates = manual / "candidates_HOME_2026-07-01.csv"
     assert roster.exists() and candidates.exists()
-    roster.write_text("人工名單\n", encoding="utf-8")
+    roster.write_text("player_id\n人工名單\n", encoding="utf-8")
     candidates.write_text("人工預選\n", encoding="utf-8")
     capsys.readouterr()
 
     assert run_cli(tmp_path, monkeypatch, games, *only) == 0
     assert candidates.read_text(encoding="utf-8") == "人工預選\n"
-    assert roster.read_text(encoding="utf-8") == "人工名單\n"
+    assert roster.read_text(encoding="utf-8") == "player_id\n人工名單\n"
     assert "--overwrite-candidates" in capsys.readouterr().out
 
     flags = (
@@ -330,6 +330,30 @@ def test_rerun_keeps_manual_roster_and_candidates(tmp_path, monkeypatch, capsys,
     assert run_cli(tmp_path, monkeypatch, games, *only, *flags) == 0
     assert candidates.read_text(encoding="utf-8").startswith("candidate_id,")  # 重產
     if candidates_only:
-        assert roster.read_text(encoding="utf-8") == "人工名單\n"  # 只寫候選人
+        assert roster.read_text(encoding="utf-8") == "player_id\n人工名單\n"  # 只寫候選人
     else:
         assert "h1" in roster.read_text(encoding="utf-8")
+
+
+def test_candidates_skip_players_on_kept_manual_roster(tmp_path, monkeypatch, capsys):
+    """Codex 審查（#58 第 2 輪）：人工名單加了缺陣日後才上場的人，重產候選人時不再列他。"""
+    write_projection(tmp_path)
+    late = {"playerId": "new2", "playerName": "後來", "PA": 3}  # 缺陣日後才上場、守 C
+    games = [
+        game("2025-04-01", "G1"),
+        game("2026-04-01", "G2"),
+        game("2026-07-05", "G3", home_fielders=["P", "後來", *HOME[1:8]], extra_home=[late]),
+    ]
+    folder = tmp_path / "artifacts/projections"
+    proj = pd.read_parquet(folder / "m.parquet")
+    extra = proj.iloc[[0]].assign(player_id="new2")
+    pd.concat([proj, extra]).to_parquet(folder / "m.parquet", index=False)
+    manual = tmp_path / "data/manual"
+    manual.mkdir(parents=True)
+    roster = manual / "roster_HOME_2026-07-01.csv"
+    roster.write_text("player_id,status\nh1,available\nnew2,available\n", encoding="utf-8")
+
+    assert run_cli(tmp_path, monkeypatch, games, "--candidates-only") == 0
+    table = pd.read_csv(manual / "candidates_HOME_2026-07-01.csv", dtype=str)
+    assert "new2" not in set(table["candidate_id"])
+    assert "已在名單上、未列入候選人：後來" in capsys.readouterr().out

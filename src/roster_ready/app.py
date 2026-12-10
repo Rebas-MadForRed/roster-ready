@@ -1109,7 +1109,8 @@ HINDSIGHT_NOTE = (
 
 
 def reinforcement_tab(inputs: scenario.Inputs, sc: scenario.Scenario, hindsight: bool) -> None:
-    """`hindsight`：資料來自真實案例索引，候選人用了缺陣日之後的資訊。"""
+    """`hindsight`：真實資料的真實案例（從案例索引開，或使用者選了真實缺陣案例）；
+    這時候選人是事後挑的，用了缺陣日之後的資訊。"""
     names = inputs.names
     if inputs.candidates is None or inputs.candidates.empty:
         st.info(
@@ -1599,7 +1600,8 @@ def main() -> None:
     with outage:
         absent, case_kind = outage_tab(inputs, sc, unavailable)
     with reinforce:
-        reinforcement_tab(inputs, dataclasses.replace(sc, absent=absent), picked is not None)
+        hindsight = not inputs.is_fake and (picked is not None or case_kind == "real")
+        reinforcement_tab(inputs, dataclasses.replace(sc, absent=absent), hindsight)
     with explain:
         explain_tab(inputs, dataclasses.replace(sc, absent=absent), settings, case_kind)
 

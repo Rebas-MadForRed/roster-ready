@@ -323,9 +323,19 @@ def write_candidates(
     path = root / "data/manual" / f"candidates_{case.team_id}_{case.absence_date}.csv"
     if _keep_manual(path, "補強候選人", "--overwrite-candidates", overwrite):
         return path
+    # 名單檔可能是保留下來的人工版本（人工加了缺陣日後才上場的人）；已在名單上的不當候選人，
+    # 否則 handoff.load 會因「候選人已在名單上」拒絕整案。
+    roster = root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
+    listed: set[str] = set()
+    if roster.exists():  # 欄位不對由 handoff.load 報錯；這裡只用來排除重複
+        listed = set(pd.read_csv(roster, dtype=str).get("player_id", pd.Series(dtype=str)))
+    table = draft.table
+    taken = table["candidate_id"].isin(listed)
     path.parent.mkdir(parents=True, exist_ok=True)
-    draft.table.to_csv(path, index=False, encoding="utf-8")
-    print(f"  補強候選人：{path.name}（{len(draft.table)} 人，自動草稿，待人工確認）")
+    table[~taken].to_csv(path, index=False, encoding="utf-8")
+    print(f"  補強候選人：{path.name}（{int((~taken).sum())} 人，自動草稿，待人工確認）")
+    if taken.any():
+        print(f"  已在名單上、未列入候選人：{'、'.join(table.loc[taken, 'name'])}")
     if draft.no_projection:
         listed = "、".join(f"{n}（{p}，當季 {pa} 打席）" for p, n, pa in draft.no_projection)
         print(f"  ⚠ 沒有進攻預測、未列入候選人：{listed}")
