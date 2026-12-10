@@ -167,7 +167,7 @@ def test_stamp_projection_rejects_in_season_source(tmp_path, override):
     (folder / "m.meta.json").write_text(json.dumps(meta), encoding="utf-8")
     with pytest.raises(ValueError, match="不是季前版本"):
         case_handoff.stamp_projection(tmp_path, "m", dt.date(2026, 7, 1))
-    assert not (folder / "m-cut2026-07-01.parquet").exists()
+    assert not list(folder.glob("*-cut*"))
 
 
 @pytest.mark.parametrize("day", [dt.date(2025, 12, 31), dt.date(2027, 4, 1)])
@@ -185,6 +185,7 @@ def test_stamp_projection_rejects_other_seasons(tmp_path, day):
         ({"n_draws": 200}, "不是固定 Marcel"),
         ({"n_draws": 1.0}, "不是固定 Marcel"),
         ({"model_version": "other"}, "不是固定 Marcel"),
+        ({"rename": "m+local"}, "只能用英數"),
     ],
 )
 def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys, override, reason):
@@ -193,9 +194,15 @@ def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys, ov
     守備信任度（defense_trust.read_source）會拒絕的來源，也要在寫檔前就擋下。
     """
     folder = write_projection(tmp_path)
+    override = dict(override)
+    name = override.pop("rename", "m")  # 其他條件都合法、只有名稱不合規則的來源
     meta = json.loads((folder / "m.meta.json").read_text(encoding="utf-8"))
     meta.update(override)
-    (folder / "m.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    if name != "m":
+        meta["model_version"] = name
+    (folder / "m.meta.json").unlink()
+    (folder / f"{name}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    (folder / "m.parquet").rename(folder / f"{name}.parquet")
     actual = {pos: f"x{i}" for i, pos in enumerate(case_handoff.backtest.POSITIONS)}
     ok = case_handoff.backtest.Case("ok", "HOME", "2026-07-01", ("H1",), actual)
     monkeypatch.setattr(case_handoff.backtest, "load_cases", lambda _: [ok])
@@ -205,7 +212,7 @@ def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys, ov
     roster.parent.mkdir(parents=True)
     roster.write_text("原本的名單\n", encoding="utf-8")
 
-    code = case_handoff.main(["--root", str(tmp_path), "--case", "ok", "--model-version", "m"])
+    code = case_handoff.main(["--root", str(tmp_path), "--case", "ok", "--model-version", name])
 
     assert code == 2
     assert reason in capsys.readouterr().out
@@ -214,4 +221,4 @@ def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys, ov
     assert not (tmp_path / "data/processed/players.parquet").exists()
     assert not (tmp_path / "data/processed/fielding").exists()
     assert not (tmp_path / case_handoff.CASE_INDEX).exists()
-    assert not (folder / "m-cut2026-07-01.parquet").exists()
+    assert not list(folder.glob("*-cut*"))

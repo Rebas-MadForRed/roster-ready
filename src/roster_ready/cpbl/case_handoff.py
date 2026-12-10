@@ -28,6 +28,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -252,6 +253,9 @@ def check_projection_source(root: Path, model_version: str, cutoff: dt.date) -> 
 
     CLI 在寫任何檔案之前先對每一案跑這一步，免得來源被拒時名單、fielding 已經被覆寫一半。
     """
+    # 版本名稱規則和 defense_trust.read_source 一致；另存的 -cut 名稱只多英數與連字號。
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model_version):
+        raise ValueError(f"版本名稱 {model_version!r} 只能用英數、點、底線、連字號（英數開頭）")
     src = root / "artifacts/projections" / f"{model_version}.parquet"
     meta_path = src.with_suffix(".meta.json")
     if not src.exists() or not meta_path.exists():
