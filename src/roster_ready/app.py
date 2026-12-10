@@ -9,6 +9,9 @@
           --cutoff <YYYY-MM-DD> --model-version <v> --defense-version <v> --a <a>
 
   名單檔的「不可用」與「固定先發」是名單設定的初始值，畫面上仍可改。
+- 真實案例（`cpbl.case_handoff` 產生的案例索引）：名單設定上方可以切換案例。
+
+      uv run streamlit run src/roster_ready/app.py -- --case-index data/processed/case_handoffs.json
 
 四個畫面：名單設定、缺陣測試（含純打擊／加權並列、球場圖與翻轉區間）、補強比較、結果說明（理由卡，#23）。
 點球場圖上的球員會開球員資訊視窗。計算都在 `scenario.py`、`reinforcement.py`、`reason_card.py`、
@@ -21,6 +24,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import html
+import json
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -118,13 +122,54 @@ def data_source(argv: Sequence[str]) -> argparse.Namespace:
         prog="streamlit run src/roster_ready/app.py --", exit_on_error=False
     )
     handoff.add_source_arguments(parser, ROOT)
+    parser.add_argument("--case-index", type=Path, help="真實案例索引（cpbl.case_handoff 產生）")
     try:
         args, unknown = parser.parse_known_args(list(argv))
     except argparse.ArgumentError as e:
         raise ValueError(f"參數不對：{e}") from e
     if unknown:
         raise ValueError(f"看不懂的參數 {unknown}")
+    if args.case_index is not None:
+        given = [handoff.option_flag(n) for n in handoff.SOURCE_OPTIONS if getattr(args, n)]
+        if given:
+            raise ValueError(f"--case-index 不能和 {' '.join(given)} 一起用")
     return args
+
+
+CASE_KEYS: tuple[str, ...] = (
+    "case_id",
+    "team_id",
+    "as_of_date",
+    "cutoff_date",
+    "model_version",
+    "defense_version",
+    "a",
+)
+
+
+def case_index(argv: Sequence[str]) -> list[dict]:
+    """`--case-index` 的案例清單；沒有給時回傳空清單。"""
+    args = data_source(argv)
+    if args.case_index is None:
+        return []
+    path = args.case_index if args.case_index.is_absolute() else args.root / args.case_index
+    try:
+        cases = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"讀不了案例索引 {path}：{e}") from e
+    if not isinstance(cases, list) or not cases:
+        raise ValueError(f"案例索引 {path.name} 沒有案例")
+    for case in cases:
+        lacking = [k for k in CASE_KEYS if not isinstance(case, dict) or k not in case]
+        if lacking:
+            raise ValueError(f"案例索引 {path.name} 的案例缺少 {lacking}")
+    return cases
+
+
+def case_label(case: Mapping) -> str:
+    absent = "、".join(case.get("absent_names") or case.get("absent") or [])
+    team = case.get("team_name") or case["team_id"]
+    return f"{case['case_id']}｜{team}｜{absent} 缺陣｜{case['as_of_date']}"
 
 
 RULE_FILE = ROOT / "config/eligibility.toml"
@@ -155,13 +200,25 @@ def file_stamp(source: handoff.Source) -> tuple[tuple[str, int, int] | None, ...
 
 
 def load_data(
-    argv: tuple[str, ...],
+    argv: tuple[str, ...], case: Mapping | None = None
 ) -> tuple[scenario.Inputs, tuple[str, ...], dict[str, str], tuple]:
     """回傳（輸入, 名單檔的不可用球員, 名單檔的固定先發, 資料版本）。沒有參數時用假資料。
 
+    `case` 是案例索引裡選中的案例（`--case-index`）；給了就讀那個案例的交接檔。
     資料版本是參數加上檔案的修改時間與大小；版本變了，`reset_player_state` 清掉舊名單的畫面狀態。
     """
     args = data_source(argv)
+    if case is not None:
+        source = handoff.Source(
+            args.root,
+            case["team_id"],
+            case["as_of_date"],
+            case["cutoff_date"],
+            case["model_version"],
+            case["defense_version"],
+        )
+        stamp = file_stamp(source)
+        return (*_real_data(source, float(case["a"]), stamp), (argv, case["case_id"], stamp))
     source = handoff.source_from_args(args)
     if source is None:
         return (*_fake_data(), ("fake",))
@@ -171,7 +228,7 @@ def load_data(
 
 # 教練設定與情境種類和名單無關，換資料時保留；其他畫面狀態（名單表的編輯、缺陣選擇、
 # 上次的缺陣比較、球員視窗、球場圖選取等）都依球員，換資料時清掉。
-KEEP_ON_NEW_DATA = ("level_", "gate_", "example", "case_kind", "data_version")
+KEEP_ON_NEW_DATA = ("level_", "gate_", "example", "case_kind", "case_pick", "data_version")
 
 
 def reset_player_state(version: tuple) -> None:
@@ -1419,16 +1476,50 @@ def full_notes(expl: reason_card.Explanation, names: dict[str, str]) -> list[str
     ]
 
 
+def case_picker(cases: list[dict], picked: Mapping) -> None:
+    """名單設定上方的真實案例選單。換案例會重新讀交接檔，依球員的畫面狀態跟著清掉。"""
+    ids = [c["case_id"] for c in cases]
+    labels = {c["case_id"]: case_label(c) for c in cases}
+    st.selectbox(
+        "真實案例",
+        ids,
+        index=ids.index(picked["case_id"]),
+        key="case_pick",
+        format_func=labels.__getitem__,
+        help="名單是缺陣日當天的名單；資料只用缺陣日之前（不含當日）。",
+    )
+    absent = "、".join(picked.get("absent_names") or picked.get("absent") or [])
+    lines = [
+        f"缺陣日 {picked['as_of_date']}：{absent}。到「缺陣測試」選他，就是這個案例。",
+    ]
+    if picked.get("note"):
+        lines.append(f"說明：{picked['note']}")
+    if picked.get("no_projection"):
+        lines.append("沒有進攻預估、未列入名單（不補造）：" + "、".join(picked["no_projection"]))
+    lines.append("名單由比賽紀錄自動推出：當季缺陣日前出賽過的人，待人工確認。")
+    st.caption("  \n".join(lines))
+
+
 # --- 主程式 ---
 
 
 def main() -> None:
     st.set_page_config(page_title="陣容有備 Roster Ready", page_icon="⚾", layout="wide")
     st.html(f"<style>{THEME_CSS.read_text(encoding='utf-8')}</style>")
+    # HandoffError 也是 ValueError；設定檔讀不了也回報，不丟 traceback。
     try:
-        inputs, listed_unavailable, listed_fixed, version = load_data(data_argv())
-    except ValueError as e:  # HandoffError 也是 ValueError；設定檔讀不了也回報，不丟 traceback
+        cases = case_index(data_argv())
+    except ValueError as e:
         st.error(f"讀不了資料：{e}", icon=ICON_ERROR)
+        st.stop()
+    by_id = {c["case_id"]: c for c in cases}
+    picked = by_id.get(st.session_state.get("case_pick"), cases[0] if cases else None)
+    try:
+        inputs, listed_unavailable, listed_fixed, version = load_data(data_argv(), picked)
+    except ValueError as e:
+        st.error(f"讀不了資料：{e}", icon=ICON_ERROR)
+        if cases:  # 某一案的交接檔壞了，留著案例選單，切回可用的案例不必重開
+            case_picker(cases, picked)
         st.stop()
     reset_player_state(version)
     scale, settings = load_settings()
@@ -1446,6 +1537,8 @@ def main() -> None:
     roster, outage, reinforce, explain = st.tabs(["名單設定", "缺陣測試", "補強比較", "結果說明"])
     with roster:
         page_head("roster", "名單設定", "今天誰能上、誰固定先發，以及每個人過去守過哪些位置。")
+        if cases:
+            case_picker(cases, picked)
         unavailable, fixed, conflicts = roster_tab(inputs, listed_unavailable, listed_fixed)
     with outage:
         page_head("outage", "缺陣測試", "少了誰，誰補上，每場少打多少分。")

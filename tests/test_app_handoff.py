@@ -1,5 +1,6 @@
 """Streamlit 介面讀真實交接檔（#11：接上 CPBL 名單）。交接檔用 `handoff.write_fake` 寫出。"""
 
+import json
 import sys
 from pathlib import Path
 
@@ -169,3 +170,69 @@ def test_same_session_reorder_does_not_move_roster_edits(monkeypatch, src):
     assert not at.exception and not at.error
     options = absent_options(at)
     assert "FK001" in options and "FK015" in options
+
+
+def write_case_index(src: handoff.Source) -> Path:
+    """兩個案例：同一份假交接檔，第二案名單日期晚一天、FK005 不可用。"""
+    later = "2026-07-02"
+    roster = pd.read_csv(src.roster, dtype=str, keep_default_na=False)
+    roster["as_of_date"] = later
+    roster.loc[roster["player_id"] == "FK005", "status"] = "unavailable"
+    roster.to_csv(src.root / f"data/manual/roster_{src.team_id}_{later}.csv", index=False)
+    base = {
+        "team_id": src.team_id,
+        "cutoff_date": src.cutoff_date,
+        "model_version": src.model_version,
+        "defense_version": src.defense_version,
+        "a": fake_data.FAKE_PA_PER_GAME,
+    }
+    cases = [
+        {**base, "case_id": "c1", "as_of_date": src.as_of_date, "absent_names": ["甲"]},
+        {**base, "case_id": "c2", "as_of_date": later, "absent_names": ["乙"], "note": "說明"},
+    ]
+    path = src.root / "case_handoffs.json"
+    path.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_app_switches_real_cases(monkeypatch, src):
+    path = write_case_index(src)
+    at = run_app(monkeypatch, "--root", str(src.root), "--case-index", str(path))
+    assert not at.exception and not at.error
+    assert at.selectbox(key="case_pick").value == "c1"
+    assert "FK005" in absent_options(at)
+    assert any("甲" in c.value for c in at.caption)
+    at.segmented_control(key="level_C").set_value("offense")
+    at.selectbox(key="case_pick").set_value("c2").run()
+    assert not at.exception and not at.error
+    assert "FK005" not in absent_options(at)  # 第二案的名單檔
+    assert any("乙" in c.value for c in at.caption)
+    assert any("說明：說明" in c.value for c in at.caption)
+    sidebar = " ".join(c.value for c in at.sidebar.caption)
+    assert "名單 2026-07-02" in sidebar
+    assert at.segmented_control(key="level_C").value == "offense"  # 教練設定保留
+
+
+def test_broken_case_keeps_case_picker(monkeypatch, src):
+    """Codex 審查（#56）：某案交接檔缺檔時仍留著案例選單，能切回可用的案例。"""
+    path = write_case_index(src)
+    (src.root / f"data/manual/roster_{src.team_id}_2026-07-02.csv").unlink()
+    at = run_app(monkeypatch, "--root", str(src.root), "--case-index", str(path))
+    assert not at.exception and not at.error
+    at.selectbox(key="case_pick").set_value("c2").run()
+    assert not at.exception
+    assert any("讀不了資料" in e.value for e in at.error)
+    assert at.selectbox(key="case_pick").value == "c2"  # 錯誤畫面仍有選單
+    at.selectbox(key="case_pick").set_value("c1").run()
+    assert not at.exception and not at.error
+    assert at.selectbox(key="case_pick").value == "c1"
+    assert "FK005" in absent_options(at)
+
+
+def test_case_index_rejects_mixed_and_broken(monkeypatch, src):
+    path = write_case_index(src)
+    at = run_app(monkeypatch, "--case-index", str(path), "--team", src.team_id)
+    assert any("不能和 --team 一起用" in e.value for e in at.error)
+    path.write_text(json.dumps([{"case_id": "c1"}]), encoding="utf-8")
+    at = run_app(monkeypatch, "--case-index", str(path))
+    assert any("缺少" in e.value for e in at.error)
