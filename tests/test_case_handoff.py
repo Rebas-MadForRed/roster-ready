@@ -222,3 +222,55 @@ def test_cli_rejects_bad_source_before_writing(tmp_path, monkeypatch, capsys, ov
     assert not (tmp_path / "data/processed/fielding").exists()
     assert not (tmp_path / case_handoff.CASE_INDEX).exists()
     assert not list(folder.glob("*-cut*"))
+
+
+def run_cli(tmp_path, monkeypatch, games):
+    """用 write_projection 的合法來源 m 跑一案（HOME，缺陣日 2026-07-01）。"""
+    actual = {pos: f"x{i}" for i, pos in enumerate(case_handoff.backtest.POSITIONS)}
+    case = case_handoff.backtest.Case("ok", "HOME", "2026-07-01", ("h1",), actual)
+    monkeypatch.setattr(case_handoff.backtest, "load_cases", lambda _: [case])
+    monkeypatch.setattr(case_handoff, "load_games", lambda _: games)
+    return case_handoff.main(["--root", str(tmp_path), "--case", "ok", "--model-version", "m"])
+
+
+def nothing_written(tmp_path):
+    return (
+        not (tmp_path / "data/processed/players.parquet").exists()
+        and not (tmp_path / "data/processed/fielding").exists()
+        and not (tmp_path / "data/manual").exists()
+        and not (tmp_path / case_handoff.CASE_INDEX).exists()
+        and not list((tmp_path / "artifacts/projections").glob("*-cut*"))
+    )
+
+
+@pytest.mark.parametrize(
+    ("games", "reason"),
+    [
+        # 沒有訓練球季（2023–2025）的比賽：算不出 a
+        ([game("2026-04-01")], "沒有 [2023, 2024, 2025] 的比賽"),
+        # 有訓練球季比賽，但缺陣日前沒有當季以前的守備陣容：fielding 是空的
+        ([game("2025-04-01", away_fielders=["Q"], home_fielders=["P"])], "算不出守備信任度"),
+    ],
+)
+def test_cli_rejects_bad_games_before_writing(tmp_path, monkeypatch, capsys, games, reason):
+    """Codex 審查（#56）：a 或守備信任度算不出來時，也要在寫任何檔案前停下。"""
+    write_projection(tmp_path)
+    assert run_cli(tmp_path, monkeypatch, games) == 2
+    out = capsys.readouterr().out
+    assert reason in out and "沒有寫出任何檔案" in out
+    assert nothing_written(tmp_path)
+
+
+def test_cli_writes_full_handoff_set(tmp_path, monkeypatch):
+    write_projection(tmp_path)
+    games = [game("2025-04-01", "G1"), game("2026-04-01", "G2")]
+    assert run_cli(tmp_path, monkeypatch, games) == 0
+    index = json.loads((tmp_path / case_handoff.CASE_INDEX).read_text(encoding="utf-8"))
+    (entry,) = index
+    assert entry["model_version"] == "m-cut2026-07-01"
+    assert entry["a"] == pytest.approx(4.0)
+    assert (tmp_path / "data/processed/fielding/2026-07-01.parquet").exists()
+    roster = pd.read_csv(tmp_path / "data/manual/roster_HOME_2026-07-01.csv", dtype=str)
+    assert set(roster.player_id) == {"h1", "h2"}  # 只有有預測的人
+    defense = tmp_path / f"artifacts/defense/{entry['defense_version']}.parquet"
+    assert defense.exists()

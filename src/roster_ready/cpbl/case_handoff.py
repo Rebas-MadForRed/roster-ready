@@ -372,6 +372,36 @@ def write_index(root: Path, entries: list[dict]) -> Path:
     return path
 
 
+def _check_case(args: argparse.Namespace, case: backtest.Case) -> dict:
+    """寫檔前的第一步：日期格式與進攻來源。回傳之後 `_plan_case` 要補完的計畫。"""
+    day = dt.date.fromisoformat(case.absence_date)
+    if day.isoformat() != case.absence_date:
+        raise ValueError(f"缺陣日要寫成 YYYY-MM-DD，收到 {case.absence_date!r}")
+    base = args.model_version or projections.model_version(day.year)
+    try:
+        meta = check_projection_source(args.root, base, day)
+    except ValueError as e:
+        raise ValueError(
+            f"{e}（季前版本用 cpbl.projections --target-season {day.year} 產生）"
+        ) from e
+    path = args.root / "artifacts/projections" / f"{base}.parquet"
+    projected = set(pd.read_parquet(path)["player_id"].astype(str))
+    return {"case": case, "day": day, "base": base, "meta": meta, "projected": projected}
+
+
+def _plan_case(plan: dict, games: list[Game]) -> None:
+    """寫檔前的第二步：算 a、fielding、名單草稿，並先跑守備信任度的計分（只檢查，不寫檔）。"""
+    case, day = plan["case"], plan["day"]
+    plan["a"] = lineup_slot_pa(games, set(plan["meta"]["train_seasons"]))
+    fielding, report = fielding_table(games, day)
+    try:
+        defense_trust.score_trust(fielding, case.absence_date)
+    except ValueError as e:
+        raise ValueError(f"{case.absence_date} 的 fielding 算不出守備信任度：{e}") from e
+    plan["fielding"], plan["report"] = fielding, report
+    plan["draft"] = roster_table(games, case.team_id, day, plan["projected"], fielding)
+
+
 def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parents[3]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -389,39 +419,41 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [c for c in args.case if c not in cases]
     if unknown:
         parser.error(f"{args.cases.name} 沒有案例 {unknown}")
-    # 寫任何檔案之前先確認每一案的進攻來源都能用；有一案不行就整批不寫。
-    bases: dict[str, str] = {}
-    for cid in args.case:
-        day = dt.date.fromisoformat(cases[cid].absence_date)
-        bases[cid] = args.model_version or projections.model_version(day.year)
-        try:
-            check_projection_source(args.root, bases[cid], day)
-        except ValueError as e:
-            print(f"{cid}：{e}（季前版本用 cpbl.projections --target-season {day.year} 產生）")
-            print("沒有寫出任何檔案。")
-            return 2
-    games = load_games(args.rebas)
+    # 先算完每一案、做完所有會拒絕的檢查，才開始寫檔；有一案不行就整批不寫，
+    # 免得 players、fielding、名單已經覆寫，案例索引卻還指向舊版本。
+    plans = []
+    where = ""
+    try:
+        for cid in args.case:
+            where = f"{cid}："
+            plans.append(_check_case(args, cases[cid]))
+        where = ""
+        games = load_games(args.rebas)
+        players = players_table(games)
+        for plan in plans:
+            where = f"{plan['case'].case_id}："
+            _plan_case(plan, games)
+    except ValueError as e:
+        print(f"{where}{e}")
+        print("沒有寫出任何檔案。")
+        return 2
     teams = team_names(games)
 
     out = args.root / "data/processed/players.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
-    players = players_table(games)
     players.to_parquet(out, index=False)
     print(f"players：{out}（{len(players)} 人）")
     names = dict(zip(players["player_id"], players["player_name"], strict=True))
 
     entries = []
-    for cid in args.case:
-        case = cases[cid]
-        day = dt.date.fromisoformat(case.absence_date)
-        base = bases[cid]
-        proj_path = args.root / "artifacts/projections" / f"{base}.parquet"
-        projected = set(pd.read_parquet(proj_path)["player_id"].astype(str))
-        meta = json.loads(proj_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
-        a = lineup_slot_pa(games, set(meta["train_seasons"]))
+    for plan in plans:
+        case, day, base, meta, a = (plan[k] for k in ("case", "day", "base", "meta", "a"))
+        cid = case.case_id
+        fielding, report, draft, projected = (
+            plan[k] for k in ("fielding", "report", "draft", "projected")
+        )
 
         print(f"\n{cid} {teams.get(case.team_id, case.team_id)}（{case.team_id}）缺陣日 {day}")
-        fielding, report = fielding_table(games, day)
         path = args.root / "data/processed/fielding" / f"{case.absence_date}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
         fielding.to_parquet(path, index=False)
@@ -434,7 +466,6 @@ def main(argv: list[str] | None = None) -> int:
             for (gid, team, name, why), n in report.unresolved.most_common(10):
                 print(f"    {gid} {team} {name}：{why}（{n} 打席）")
 
-        draft = roster_table(games, case.team_id, day, projected, fielding)
         path = args.root / "data/manual" / f"roster_{case.team_id}_{case.absence_date}.csv"
         path.parent.mkdir(parents=True, exist_ok=True)
         draft.table.to_csv(path, index=False, encoding="utf-8")
