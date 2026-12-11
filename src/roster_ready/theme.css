@@ -596,3 +596,9 @@ h3 {
   padding: 0.45rem 0;
   font-size: 0.9375rem;
 }
+
+/* 結果說明「其他守位」表：短欄位不換行，長句只在最後一欄換行 */
+.st-key-other_positions th [data-testid="stMarkdownContainer"] p,
+.st-key-other_positions td:not(:last-child) [data-testid="stMarkdownContainer"] p {
+  white-space: nowrap;
+}

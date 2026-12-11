@@ -1385,13 +1385,19 @@ def explain_tab(
 
     st.subheader("其他守位")
     st.caption("粗體：只改這個守位的等級就會換人。")
-    view = other_positions(expl.unchanged, names)
-    bold = [c.level_sensitive for c in expl.unchanged]
-    st.dataframe(
-        view.style.apply(lambda r: ["font-weight: 700" if bold[r.name] else ""] * len(r), axis=1),
-        hide_index=True,
-        width="stretch",
-    )
+    view = other_positions(expl.unchanged, names).set_index("守位")
+    bold = {pos_label(c.position): c.level_sensitive for c in expl.unchanged}
+    # st.table 會自動換行；st.dataframe 的長句欄位在窄螢幕會被截掉。
+    with st.container(key="other_positions"):  # theme.css：只讓最後一欄換行
+        st.table(
+            view.style.apply(
+                lambda r: ["font-weight: 700" if bold[r.name] else ""] * len(r), axis=1
+            )
+        )
+    # 提醒是整句話，放在表格最右欄會被截到看不見；改列在表格下面。
+    for c in expl.unchanged:
+        if c.warnings:
+            st.caption(f"⚠ {pos_label(c.position)}：" + "；".join(c.warnings))
 
     with st.expander("每個守位的完整數字"):
         st.dataframe(full_numbers(expl, names, defense_label), hide_index=True, width="stretch")
@@ -1477,7 +1483,6 @@ def other_positions(cards: tuple[reason_card.Card, ...], names: dict[str, str]) 
                 for c in cards
             ],
             "改設定會不會換人": [reason_card.level_text(c, names) for c in cards],
-            "提醒": ["；".join(c.warnings) for c in cards],
         }
     )
 
