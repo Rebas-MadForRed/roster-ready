@@ -1,7 +1,7 @@
 # 2026-12-11 結果說明「其他守位」表右邊看不到
 
 - 作者：Claude Code
-- Branch／PR：`claude/other-positions-warnings`／#待補
+- Branch／PR：`claude/other-positions-warnings`／#60
 - Roadmap 階段：12/05–12/11
 
 ## 做了什麼
